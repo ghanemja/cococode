@@ -21,7 +21,8 @@ export interface ToolResult {
   denied?: boolean;
 }
 
-export type PermissionKind = 'read' | 'edit' | 'bash' | 'web' | 'mcp' | 'other';
+/** `exec` runs code that is not a shell command (a CAD script, for instance): asked for unless a rule allows it. */
+export type PermissionKind = 'read' | 'edit' | 'bash' | 'web' | 'mcp' | 'exec' | 'other';
 
 /** What a tool call needs approval for. Rules are matched against `tool` and `target`. */
 export interface PermissionRequest {

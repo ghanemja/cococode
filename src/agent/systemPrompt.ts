@@ -96,6 +96,8 @@ export interface PromptParts {
   mcpInstructions?: { server: string; text: string }[];
   /** Names of tools that exist but are not loaded, with how to load them. */
   deferredTools?: string;
+  /** The built-in prompt for the session's mode (CAD mode has its own). Defaults to the coding prompt. */
+  base?: string;
   /** Replaces the built-in prompt (--system-prompt). */
   override?: string;
   /** Appended after everything else (--append-system-prompt). */
@@ -106,7 +108,7 @@ export const PLAN_MODE_PROMPT = `# Plan mode is active
 The user wants a plan before any changes are made. You may only read and research: do not edit files or run commands that change state. Investigate until you understand what needs to happen, then call ExitPlanMode with a concise plan (what will change, in which files, and how it will be verified) and wait for approval.`;
 
 export function buildSystemPrompt(parts: PromptParts): string {
-  const sections: string[] = [parts.override?.trim() || BASE_PROMPT];
+  const sections: string[] = [parts.override?.trim() || parts.base?.trim() || BASE_PROMPT];
   if (parts.outputStyle?.trim()) sections.push(parts.outputStyle.trim());
   if (parts.mode === 'plan') sections.push(PLAN_MODE_PROMPT);
   if (parts.agents?.length) {

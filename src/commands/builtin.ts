@@ -355,6 +355,50 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
     },
   },
   {
+    name: 'kernel',
+    description: 'CAD mode: show the CAD kernels, or switch kernel',
+    argumentHint: '[name]',
+    async run(args, ctl, io) {
+      if (!ctl.cad) {
+        io.print(c.yellow('Kernels are used in CAD mode. Start coco with --cad (or set "mode": "cad" in settings).'));
+        return;
+      }
+      io.print(c.dim('Checking which kernels are installed…'));
+      const installed = await ctl.refreshKernels();
+      let name = args.trim();
+      if (!name) {
+        const registry = ctl.cad.registry();
+        const active = ctl.activeKernel();
+        const pick = await io.select({
+          question: 'CAD kernel',
+          options: [...registry.values()].map((k) => ({
+            label: k.label,
+            value: k.name,
+            hint: [
+              k.caps.brep ? 'exact solids' : 'meshes',
+              k.caps.formats.includes('step') ? 'STEP' : 'no STEP',
+              installed.includes(k) ? 'installed' : 'not installed',
+              active?.name === k.name ? 'current' : '',
+            ]
+              .filter(Boolean)
+              .join(' · '),
+          })),
+        });
+        if (!pick) return;
+        name = pick;
+      }
+      const kernel = ctl.cad.registry().get(name);
+      if (!kernel) {
+        io.print(c.red(`Unknown kernel "${name}". Known: ${[...ctl.cad.registry().keys()].join(', ')}`));
+        return;
+      }
+      ctl.settings.cad = { ...(ctl.settings.cad ?? {}), kernel: name };
+      const status = await kernel.detect();
+      io.print(`Kernel set to ${c.bold(kernel.label)}${status.available ? c.dim(` (${status.version ?? 'installed'})`) : ''}`);
+      if (!status.available) io.print(c.yellow(`! ${kernel.label} is not installed: ${status.detail ?? ''}`));
+    },
+  },
+  {
     name: 'mode',
     description: 'Set the permission mode',
     argumentHint: `[${MODE_CYCLE.join('|')}|bypassPermissions]`,

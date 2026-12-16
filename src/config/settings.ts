@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import type { CadSettings } from '../cad/kernel.ts';
 import type { PermissionMode } from '../types.ts';
 import { PROJECT_DIR, configDir, readJsonFile, writeJsonFile } from './paths.ts';
 
@@ -151,6 +152,10 @@ export interface Settings {
   bashMaxTimeoutMs?: number;
 
   outputStyle?: string;
+  /** What coco is for: `code` (the default) or `cad`, which adds the CAD tools and prompt. */
+  mode?: 'code' | 'cad';
+  /** CAD mode: kernels, their interpreters and where builds go. */
+  cad?: CadSettings;
   statusLine?: { type: 'command'; command: string };
   webSearch?: { provider?: 'duckduckgo' | 'searxng'; url?: string };
   /** Also read CLAUDE.md and .claude/{commands,agents,skills,settings.json}. Default true. */

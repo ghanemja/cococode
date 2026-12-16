@@ -29,7 +29,10 @@ Options:
   -c, --continue                   Continue the most recent conversation in this directory
   -r, --resume [id]                Resume a conversation by id, or pick one
   -m, --model <name>               Model to use (also: provider/model)
-      --provider <name>            ollama, lmstudio, llamacpp, vllm, jan, openai, or one from settings
+      --provider <name>            anthropic, openai, gemini, xai, mistral, deepseek, groq, openrouter,
+                                   ollama, lmstudio, llamacpp, vllm, jan, or one from settings
+      --cad                        CAD mode: design parts with a CAD kernel (build123d, OpenSCAD, ...)
+      --kernel <name>              CAD kernel: build123d, cadquery, smlibquery, openscad, or one from settings
       --base-url <url>             Any OpenAI-compatible endpoint, e.g. http://localhost:8080/v1
       --api-key <key>              API key for that endpoint, if it needs one
       --context <tokens>           Context window to use (default: detected, up to 32768)
@@ -95,7 +98,7 @@ const VALUE_FLAGS = new Set([
   'model', 'provider', 'base-url', 'api-key', 'context', 'max-output-tokens', 'tool-mode', 'permission-mode',
   'system-prompt', 'system-prompt-file', 'append-system-prompt', 'output-format', 'max-turns', 'settings',
   'scope', 'transport', 'input-format', 'append-system-prompt-file', 'session-id', 'name', 'effort', 'fallback-model', 'agent', 'agents', 'setting-sources', 'json-schema',
-  'debug-file',
+  'debug-file', 'kernel',
 ]);
 const LIST_FLAGS = new Set(['allowedTools', 'allowed-tools', 'disallowedTools', 'disallowed-tools', 'tools', 'add-dir', 'mcp-config', 'env', 'header', 'image']);
 const OPTIONAL_VALUE_FLAGS = new Set(['resume']);
@@ -200,6 +203,8 @@ function fail(message: string): never {
 function settingsFromFlags(flags: ParsedArgs['flags']): Settings {
   const s: Settings = {};
   if (str(flags, 'model')) s.model = str(flags, 'model');
+  if (flags.cad || str(flags, 'kernel')) s.mode = 'cad';
+  if (str(flags, 'kernel')) s.cad = { kernel: str(flags, 'kernel') };
   if (str(flags, 'provider')) s.provider = str(flags, 'provider');
   if (str(flags, 'base-url')) s.baseUrl = str(flags, 'base-url');
   if (str(flags, 'api-key')) s.apiKey = str(flags, 'api-key');

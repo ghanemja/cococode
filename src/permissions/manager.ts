@@ -284,6 +284,7 @@ export class PermissionManager {
         return this.askOutcome(req);
       case 'web':
       case 'mcp':
+      case 'exec':
         return this.askOutcome(req);
       default:
         return { behavior: 'allow' };
@@ -492,6 +493,8 @@ export class PermissionManager {
         }
         return [{ label: `Yes, and don't ask again for ${req.tool}`, rules: [req.tool], scope: 'local' }];
       }
+      case 'exec':
+        return [{ label: `Yes, and don't ask again for ${req.tool} in this project`, rules: [req.tool], scope: 'local' }];
       case 'mcp': {
         const server = req.tool.split('__').slice(0, 2).join('__');
         return [

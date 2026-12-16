@@ -172,7 +172,21 @@ async function withEnv<T>(vars: Record<string, string | undefined>, fn: () => Pr
   }
 }
 
-const CLEAN_ENV = { OLLAMA_HOST: undefined, OPENAI_BASE_URL: undefined, OPENAI_API_KEY: undefined };
+const CLEAN_ENV = {
+  OLLAMA_HOST: undefined,
+  OPENAI_BASE_URL: undefined,
+  OPENAI_API_KEY: undefined,
+  // A developer's hosted-provider keys would otherwise change which provider is chosen.
+  ANTHROPIC_API_KEY: undefined,
+  GEMINI_API_KEY: undefined,
+  XAI_API_KEY: undefined,
+  MISTRAL_API_KEY: undefined,
+  DEEPSEEK_API_KEY: undefined,
+  GROQ_API_KEY: undefined,
+  OPENROUTER_API_KEY: undefined,
+  TOGETHER_API_KEY: undefined,
+  FIREWORKS_API_KEY: undefined,
+};
 
 function openai(server: TestServer, over: { apiKey?: string; headers?: Record<string, string> } = {}): OpenAIProvider {
   return new OpenAIProvider({ name: 'test', baseUrl: `${server.root}/v1`, ...over });

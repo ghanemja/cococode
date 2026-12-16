@@ -202,6 +202,57 @@ Type a request and press enter. While the model works you can keep typing; messa
 | `/reload-skills` | Re-read commands, skills, agents and memory from disk |
 | `/verbose`, `/exit` | |
 
+## CAD mode
+
+`coco --cad` turns coco into a CAD agent. The model writes a parametric script, builds it with a
+CAD kernel, looks at the result, checks it against a spec, and exports files for printing or
+machining.
+
+```sh
+coco --cad                      # uses the first kernel it finds
+coco --cad --kernel build123d   # or pick one; /kernel switches mid-session
+```
+
+Kernels are swappable, like models:
+
+| Kernel | Language | Exact solids | Exports | Install |
+| --- | --- | --- | --- | --- |
+| `build123d` | Python | yes | STEP, STL, 3MF | `pip install build123d` |
+| `smlibquery` | Python (CadQuery-style, on NVIDIA SMLib) | yes | STL | not on PyPI yet; install from source (Python 3.12) |
+| `cadquery` | Python | yes | STEP, STL, 3MF | `pip install cadquery` |
+| `openscad` | OpenSCAD | no (mesh) | STL, 3MF | your package manager |
+
+Any other kernel, such as FreeCAD or a commercial one, can be added with a command that speaks the
+same small JSON protocol as `drivers/coco_cad_driver.py`:
+
+```json
+{
+  "mode": "cad",
+  "cad": {
+    "kernel": "build123d",
+    "python": "/path/to/venv/bin/python",
+    "kernels": {
+      "cadquery": { "python": "/path/to/other/venv/bin/python" },
+      "freecad": { "command": ["freecad-bridge"], "label": "FreeCAD", "formats": ["step", "stl"], "brep": true }
+    }
+  }
+}
+```
+
+The CAD tools:
+
+- **CadRun** builds a script and reports each body's size, volume and faces, or the error with its line.
+- **CadRender** draws four views. Models that accept images see the picture; the others get a
+  written description built from cross-sections, so vision is optional.
+- **CadInspect** takes a section, measures wall thickness, or finds overhangs.
+- **CadCheck** checks the part against a spec file: size, volume, holes, bed fit, minimum wall and
+  overhang for printing, and exact solids and STEP output for machining.
+- **CadExport** writes STL, 3MF or STEP where you want them.
+
+Builds run as a separate program, so coco asks before running a Python script, as it does for shell
+commands. OpenSCAD scripts cannot touch your files and run without asking. Build output goes to
+`.coco/cad/`.
+
 ## Tools
 
 | Tool | What it does |

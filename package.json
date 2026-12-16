@@ -9,6 +9,7 @@
   "files": [
     "bin",
     "dist",
+    "drivers",
     "README.md"
   ],
   "engines": {

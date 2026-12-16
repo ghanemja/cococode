@@ -8,6 +8,9 @@ import * as path from 'node:path';
 import type { AgentEvent, PermissionAnswer, PermissionPrompt } from '../agent/loop.ts';
 import { Agent } from '../agent/loop.ts';
 import { buildSubagentPrompt, buildSystemPrompt, gatherEnv, type EnvInfo } from '../agent/systemPrompt.ts';
+import { CAD_PROMPT, kernelSection } from '../cad/prompt.ts';
+import { CadState, cadTools } from '../cad/tools.ts';
+import type { Kernel } from '../cad/kernel.ts';
 import type { AgentDefinition, CustomCommand, OutputStyle, SkillDefinition } from '../config/extensions.ts';
 import { expandSkill, findAgent, loadAgents, loadCommands, loadOutputStyles, loadSkills, modelVisibleSkills, skillListing, userInvocableSkills, BUILTIN_AGENTS, BUILTIN_STYLES } from '../config/extensions.ts';
 import { configDir, displayPath, expandHome, readJsonFile, writeJsonFile } from '../config/paths.ts';
@@ -117,6 +120,10 @@ export class Controller implements RuntimeHandle {
   private abortController: AbortController | null = null;
   private builtin: Tool[] = builtinTools();
   private memoryText = '';
+  /** CAD mode: the kernel registry and the last build. Absent in coding mode. */
+  cad?: CadState;
+  /** CAD mode: installed kernels, found when the session connects. */
+  cadKernels: Kernel[] = [];
 
   constructor(opts: ControllerOptions) {
     this.opts = opts;
@@ -125,6 +132,10 @@ export class Controller implements RuntimeHandle {
     this.session = new SessionState({ id: opts.sessionId, cwd: opts.cwd, settings: this.settings });
     for (const dir of opts.addDirs ?? []) this.session.addDir(dir);
     this.permissions = this.makePermissions();
+    if (this.settings.mode === 'cad') {
+      this.cad = new CadState(() => this.settings);
+      this.builtin.push(...cadTools(this.cad));
+    }
     this.transcript = this.makeTranscript();
     this.hooks = this.makeHooks();
     this.sessionName = opts.sessionName;
@@ -336,6 +347,7 @@ export class Controller implements RuntimeHandle {
       model = match;
     }
     await this.useModel(this.provider, model);
+    if (this.cad) await this.refreshKernels();
     this.env = gatherEnv(this.session.cwd, this.session.projectRoot, this.session.additionalDirs, model);
     this.agent = this.makeAgent();
     // A session resumed before the model was connected (--continue, --resume).
@@ -498,9 +510,31 @@ export class Controller implements RuntimeHandle {
     return this.hasNotebooks;
   }
 
+  /** CAD mode: find the installed kernels again (after installing one, or changing settings). */
+  async refreshKernels(): Promise<Kernel[]> {
+    if (!this.cad) return [];
+    this.cad = Object.assign(new CadState(() => this.settings), { last: this.cad.last });
+    const names = await this.cad.installed();
+    const registry = this.cad.registry();
+    this.cadKernels = names.map((n) => registry.get(n)!).filter(Boolean);
+    // The tools hold the state they were made with: replace them.
+    const cadNames = new Set(cadTools(this.cad).map((t) => t.name));
+    this.builtin = [...this.builtin.filter((t) => !cadNames.has(t.name)), ...cadTools(this.cad)];
+    return this.cadKernels;
+  }
+
+  /** CAD mode: the kernel scripts are written for: the one in settings, else the best installed one. */
+  activeKernel(): Kernel | undefined {
+    if (!this.cad) return undefined;
+    const named = this.settings.cad?.kernel;
+    if (named) return this.cad.registry().get(named);
+    return this.cadKernels[0];
+  }
+
   systemPrompt(): string {
     const style = this.styles.find((s) => s.name === (this.settings.outputStyle ?? 'default').toLowerCase());
     return buildSystemPrompt({
+      base: this.cad ? `${CAD_PROMPT}\n\n${kernelSection(this.activeKernel(), this.cadKernels, [...this.cad.registry().values()])}` : undefined,
       env: { ...this.env, cwd: this.session.cwd, additionalDirs: this.session.additionalDirs },
       memory: this.memoryText,
       mode: this.permissions.mode,

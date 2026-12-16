@@ -36,7 +36,7 @@ function coco(dir: string, args: string[], opts: { env?: Record<string, string>;
   return new Promise((resolve, reject) => {
     const env: NodeJS.ProcessEnv = { ...process.env, COCO_CONFIG_DIR: path.join(dir, '.coco-home'), CLAUDE_CONFIG_DIR: path.join(dir, '.claude-home'), NO_COLOR: '1', ...opts.env };
     // The developer's own setup must not leak into the tests.
-    for (const key of ['COCO_MODEL', 'COCO_PROVIDER', 'COCO_BASE_URL', 'COCO_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_API_KEY']) if (!(key in (opts.env ?? {}))) delete env[key];
+    for (const key of ['COCO_MODEL', 'COCO_PROVIDER', 'COCO_BASE_URL', 'COCO_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'GEMINI_API_KEY', 'XAI_API_KEY', 'MISTRAL_API_KEY', 'DEEPSEEK_API_KEY', 'GROQ_API_KEY', 'OPENROUTER_API_KEY', 'TOGETHER_API_KEY', 'FIREWORKS_API_KEY']) if (!(key in (opts.env ?? {}))) delete env[key];
     if (!opts.env?.OLLAMA_HOST) env.OLLAMA_HOST = '127.0.0.1:1'; // nothing listens here
     const child = spawn('node', [CLI, ...args], { cwd: dir, env, stdio: [opts.stdin !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
     let stdout = '';
