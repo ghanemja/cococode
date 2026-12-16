@@ -10,7 +10,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { afterEach, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { kernelRegistry, OpenScadKernel } from '../src/cad/kernel.ts';
+import { kernelRegistry, OpenScadKernel, ProtocolKernel } from '../src/cad/kernel.ts';
 import { meshFromStl, meshProperties, overhangs, section, wallThickness, type Mesh } from '../src/cad/mesh.ts';
 import { renderPreview } from '../src/cad/render.ts';
 import { formatChecks, runChecks } from '../src/cad/spec.ts';
@@ -140,22 +140,108 @@ describe('specs', () => {
 
 describe('kernels', () => {
   test('the registry has the built-in kernels and takes extra ones from settings', () => {
-    const reg = kernelRegistry({ cad: { kernels: { freecad: { command: ['freecad-bridge'], label: 'FreeCAD', formats: ['stl', 'step'] } } } });
-    for (const n of ['build123d', 'cadquery', 'smlibquery', 'openscad', 'freecad']) assert.ok(reg.has(n), n);
+    const reg = kernelRegistry({ cad: { kernels: { onshape: { command: ['onshape-bridge'], label: 'Onshape', formats: ['stl', 'step'] } } } });
+    for (const n of ['build123d', 'cadquery', 'smlibquery', 'freecad', 'openscad', 'onshape']) assert.ok(reg.has(n), n);
     assert.equal(reg.get('openscad')!.caps.brep, false);
-    assert.equal(reg.get('freecad')!.caps.brep, true);
+    assert.equal(reg.get('onshape')!.caps.brep, true);
+    assert.ok(reg.get('freecad')!.caps.formats.includes('step'));
     assert.ok(reg.get('build123d')!.caps.formats.includes('step'));
     assert.ok(!reg.get('smlibquery')!.caps.formats.includes('step'));
   });
 
   test('the kernel is read from the script', () => {
     const dir = tempProject();
-    writeFiles(dir, { 'a.scad': 'cube(1);', 'b.py': 'from build123d import *\nresult = Box(1,1,1)\n', 'c.py': 'import smlibquery as sq\n', 'd.py': 'import cadquery as cq\n' });
+    writeFiles(dir, { 'a.scad': 'cube(1);', 'b.py': 'from build123d import *\nresult = Box(1,1,1)\n', 'c.py': 'import smlibquery as sq\n', 'd.py': 'import cadquery as cq\n', 'e.py': 'import FreeCAD as App\nimport Part\n' });
     const reg = kernelRegistry({});
     assert.equal(kernelFromScript(path.join(dir, 'a.scad'), reg), 'openscad');
     assert.equal(kernelFromScript(path.join(dir, 'b.py'), reg), 'build123d');
     assert.equal(kernelFromScript(path.join(dir, 'c.py'), reg), 'smlibquery');
     assert.equal(kernelFromScript(path.join(dir, 'd.py'), reg), 'cadquery');
+    assert.equal(kernelFromScript(path.join(dir, 'e.py'), reg), 'freecad');
+  });
+
+  test("a script's imports win over the default kernel", async () => {
+    const dir = tempProject();
+    writeFiles(dir, { 'd.py': 'import cadquery as cq\n' });
+    const state = new CadState(() => ({ cad: { kernel: 'build123d' } }));
+    assert.equal((await state.pick(path.join(dir, 'd.py'))).name, 'cadquery');
+    assert.equal((await state.pick(path.join(dir, 'd.py'), 'smlibquery')).name, 'smlibquery');
+  });
+});
+
+/** A protocol kernel in Node: answers with its pid, crashes on "crash", never answers on "hang". */
+const FAKE_SERVE = `
+const readline = require('node:readline');
+const fs = require('node:fs');
+const marker = '@@COCO_CAD_REPORT@@';
+const emit = (r) => process.stdout.write('\\n' + marker + '\\n' + JSON.stringify(r) + '\\n');
+if (!process.argv.includes('--serve')) { emit({ ok: true, kernel: 'fake', version: 'once-' + process.pid, bodies: [] }); process.exit(0); }
+readline.createInterface({ input: process.stdin }).on('line', (line) => {
+  const req = JSON.parse(line);
+  const text = fs.readFileSync(req.script, 'utf8');
+  if (text.includes('crash')) process.exit(3);
+  if (text.includes('hang')) return;
+  console.log('printed by the script');
+  emit({ ok: true, kernel: 'fake', version: String(process.pid), bodies: [], warnings: [] });
+});
+`;
+
+describe('kernel worker', () => {
+  function fake(dir: string): ProtocolKernel {
+    writeFiles(dir, { 'fake.cjs': FAKE_SERVE, 'ok.py': 'fine', 'crash.py': 'crash', 'hang.py': 'hang' });
+    const caps = { brep: true, formats: ['stl'] };
+    return new ProtocolKernel('fake', 'Fake', 'python', '.py', caps, '', [process.execPath, path.join(dir, 'fake.cjs')], true);
+  }
+
+  test('one process serves many builds and is replaced when it crashes or hangs', async () => {
+    const dir = tempProject();
+    const k = fake(dir);
+    const req = (name: string, timeoutMs = 10_000) => k.build({ script: path.join(dir, name), outDir: path.join(dir, 'out'), formats: ['stl'], timeoutMs });
+    try {
+      const a = await req('ok.py');
+      const b = await req('ok.py');
+      assert.equal(a.ok, true);
+      assert.equal(a.output, 'printed by the script');
+      assert.equal(a.version, b.version, 'the same process answered both');
+
+      const crashed = await req('crash.py');
+      assert.equal(crashed.ok, false);
+      assert.equal(crashed.error?.type, 'KernelFailed');
+      assert.match(crashed.error!.message, /exited \(code 3\)/);
+      const c = await req('ok.py');
+      assert.equal(c.ok, true);
+      assert.notEqual(c.version, a.version, 'a new process after the crash');
+
+      const hung = await req('hang.py', 300);
+      assert.equal(hung.error?.type, 'Timeout');
+      const d = await req('ok.py');
+      assert.equal(d.ok, true);
+      assert.notEqual(d.version, c.version);
+
+      const [e, f] = await Promise.all([req('ok.py'), req('ok.py')]);
+      assert.equal(e.ok && f.ok, true, 'requests made together are answered in turn');
+    } finally {
+      k.dispose();
+    }
+  });
+
+  test('a missing interpreter fails at once with a hint', async () => {
+    const dir = tempProject();
+    writeFiles(dir, { 'ok.py': 'from build123d import *\n' });
+    const k = kernelRegistry({ cad: { python: path.join(dir, 'no-such-python') } }).get('build123d')!;
+    const started = Date.now();
+    const r = await k.build({ script: path.join(dir, 'ok.py'), outDir: path.join(dir, 'out'), formats: ['stl'], timeoutMs: 20_000 });
+    assert.ok(Date.now() - started < 5_000);
+    assert.equal(r.error?.type, 'KernelFailed');
+    assert.match(r.error!.message, /was not found\. Set the Python/);
+  });
+
+  test('without serve each build is its own process', async () => {
+    const dir = tempProject();
+    writeFiles(dir, { 'fake.cjs': FAKE_SERVE, 'ok.py': 'fine' });
+    const k = new ProtocolKernel('fake', 'Fake', 'python', '.py', { brep: true, formats: ['stl'] }, '', [process.execPath, path.join(dir, 'fake.cjs')]);
+    const r = await k.build({ script: path.join(dir, 'ok.py'), outDir: path.join(dir, 'out'), formats: ['stl'] });
+    assert.match(r.version ?? '', /^once-/);
   });
 });
 
@@ -334,5 +420,58 @@ describe('coco --cad', { skip: !HAS_OPENSCAD && 'openscad is not installed' }, (
     for (const name of ['CadRun', 'CadRender', 'CadInspect', 'CadCheck', 'CadExport']) assert.ok(tools.includes(name), name);
     const checkResult = (server.requests[4]!.body.messages as { role: string; content: string }[]).filter((m) => m.role === 'tool').at(-1)!;
     assert.match(checkResult.content, /All \d+ checks passed/);
+  });
+});
+
+const CQ_PYTHON = process.env.COCO_TEST_CADQUERY_PYTHON;
+const hasCadQuery = Boolean(CQ_PYTHON) && spawnSync(CQ_PYTHON!, ['-I', '-c', 'import cadquery']).status === 0;
+
+describe('CadQuery kernel in its own Python', { skip: !hasCadQuery && 'set COCO_TEST_CADQUERY_PYTHON to a Python with cadquery' }, () => {
+  test('the per-kernel python setting is used, and STEP comes out', async () => {
+    const dir = tempProject();
+    writeFiles(dir, {
+      'plate.py': 'import cadquery as cq\nresult = cq.Workplane("XY").box(60, 40, 8).faces(">Z").workplane().rarray(40, 20, 2, 2).hole(6)\nshow_object(result, name="plate")\n',
+      'plate.spec.json': JSON.stringify({ target: 'machining', size: { x: 60, y: 40, z: 8 }, holes: [{ diameter: 6, count: 4 }] }),
+    });
+    // The shared python has no cadquery (or none at all); only the per-kernel one does.
+    const settings = { cad: { python: '/nonexistent/python', kernels: { cadquery: { python: CQ_PYTHON } } } };
+    const state = new CadState(() => settings);
+    const tools = cadTools(state);
+    const ctx = ctxFor(dir);
+    const run = await tool(tools, 'CadRun').execute({ path: 'plate.py', formats: ['step'] }, ctx);
+    assert.ok(!run.isError, run.content);
+    assert.match(run.content, /CadQuery 2\./);
+    assert.match(run.content, /- plate: size 60 x 40 x 8 mm/);
+    const check = await tool(tools, 'CadCheck').execute({ spec: 'plate.spec.json' }, ctx);
+    assert.ok(!check.isError, check.content);
+    const step = await tool(tools, 'CadExport').execute({ format: 'step', to: 'plate.step' }, ctx);
+    assert.ok(!step.isError, step.content);
+    assert.match(fs.readFileSync(path.join(dir, 'plate.step'), 'utf8').slice(0, 200), /ISO-10303/);
+  });
+});
+
+const FC_PYTHON = process.env.COCO_TEST_FREECAD_PYTHON;
+const hasFreeCad = Boolean(FC_PYTHON) && spawnSync(FC_PYTHON!, ['-I', path.resolve('drivers/coco_cad_driver.py'), '--kernel', 'freecad', '--detect'], { encoding: 'utf8' }).stdout?.includes('"ok": true');
+
+describe('FreeCAD kernel', { skip: !hasFreeCad && 'set COCO_TEST_FREECAD_PYTHON to FreeCAD\'s Python' }, () => {
+  test('builds with the Part workbench and exports STEP', async () => {
+    const dir = tempProject();
+    writeFiles(dir, {
+      'plate.py': 'import FreeCAD as App\nimport Part\nplate = Part.makeBox(60, 40, 8, App.Vector(-30, -20, 0))\nfor x in (-20, 20):\n    for y in (-10, 10):\n        plate = plate.cut(Part.makeCylinder(3, 8, App.Vector(x, y, 0)))\nresult = plate\n',
+      'plate.spec.json': JSON.stringify({ target: ['print', 'machining'], size: { x: 60, y: 40, z: 8 }, holes: [{ diameter: 6, count: 4 }] }),
+    });
+    const state = new CadState(() => ({ cad: { kernels: { freecad: { python: FC_PYTHON } } } }));
+    try {
+      const tools = cadTools(state);
+      const ctx = ctxFor(dir);
+      const run = await tool(tools, 'CadRun').execute({ path: 'plate.py', formats: ['step'] }, ctx);
+      assert.ok(!run.isError, run.content);
+      assert.match(run.content, /FreeCAD 1\./);
+      assert.match(run.content, /volume 18295\.2/);
+      const check = await tool(tools, 'CadCheck').execute({ spec: 'plate.spec.json' }, ctx);
+      assert.ok(!check.isError, check.content);
+    } finally {
+      state.dispose();
+    }
   });
 });

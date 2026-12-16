@@ -1,10 +1,15 @@
 """Run a CAD script with a Python CAD kernel and report what it built.
 
-This is coco's driver for the Python kernels (build123d, CadQuery, smlibquery). It speaks the
-same protocol as any external kernel coco can be configured with:
+This is coco's driver for the Python kernels (build123d, CadQuery, smlibquery, FreeCAD). It speaks
+the same protocol as any external kernel coco can be configured with:
 
     python coco_cad_driver.py --kernel NAME --script PATH --out DIR [--formats stl,step] [--params JSON]
     python coco_cad_driver.py --kernel NAME --detect
+    python coco_cad_driver.py --kernel NAME --serve
+
+--serve keeps the kernel loaded: each stdin line is a JSON request, {"script", "out", "formats",
+"params"} or {"detect": true}, answered with the same marker and report as a one-off run. Loading
+OpenCascade takes a second or more, so this makes repeated builds much faster.
 
 The report is one JSON object on the last stdout line, after the marker line @@COCO_CAD_REPORT@@,
 so anything the script prints itself is kept apart from it:
@@ -224,6 +229,82 @@ class SmlibQuery:
         return True
 
 
+def _freecad_lib_dirs():
+    """Where FreeCAD's Python modules may live, for a Python that is not FreeCAD's own."""
+    prefix = sys.prefix
+    dirs = [os.environ.get("FREECAD_LIB", ""), os.path.join(prefix, "lib"), os.path.join(prefix, "lib", "freecad", "lib")]
+    dirs += ["/usr/lib/freecad/lib", "/usr/lib/freecad-python3/lib", "/usr/local/lib/freecad/lib",
+             "/Applications/FreeCAD.app/Contents/Resources/lib", "C:/Program Files/FreeCAD 1.0/bin"]
+    return [d for d in dirs if d and os.path.isdir(d)]
+
+
+class FreeCAD:
+    """FreeCAD's Part workbench (OpenCascade). Scripts use `import FreeCAD as App, Part`."""
+
+    name = "freecad"
+    formats = ("stl", "step", "brep", "iges", "obj")
+
+    def __init__(self):
+        try:
+            import FreeCAD as App  # noqa: N813
+        except ImportError:
+            for d in _freecad_lib_dirs():
+                if d not in sys.path:
+                    sys.path.append(d)
+            import FreeCAD as App  # noqa: N813
+        import Part
+
+        self.App = App
+        self.Part = Part
+
+    def version(self):
+        return ".".join(self.App.Version()[:3])
+
+    def normalize(self, obj):
+        Part = self.Part
+        if hasattr(obj, "Shape") and not isinstance(obj, Part.Shape):  # a document object
+            try:
+                obj = obj.Shape
+            except Exception:
+                return None
+        if isinstance(obj, Part.Shape) and not obj.isNull() and obj.Solids:
+            return obj
+        return None
+
+    def props(self, s):
+        bb = s.BoundBox
+        out = {
+            "bbox": [[bb.XMin, bb.YMin, bb.ZMin], [bb.XMax, bb.YMax, bb.ZMax]],
+            "faces": len(s.Faces),
+            "edges": len(s.Edges),
+            "solids": len(s.Solids),
+        }
+        for key, fn in (("volume", lambda: s.Volume), ("area", lambda: s.Area), ("valid", lambda: bool(s.isValid()))):
+            try:
+                out[key] = fn()
+            except Exception:
+                pass
+        return out
+
+    def export(self, s, fmt, path):
+        if fmt == "stl":
+            points, triangles = s.tessellate(0.01)
+            write_binary_stl(path, [(p.x, p.y, p.z) for p in points], triangles, "freecad")
+        elif fmt == "step":
+            s.exportStep(path)
+        elif fmt == "brep":
+            s.exportBrep(path)
+        elif fmt == "iges":
+            s.exportIges(path)
+        elif fmt == "obj":
+            import Mesh
+
+            Mesh.Mesh(s.tessellate(0.01)).write(path)
+        else:
+            return False
+        return True
+
+
 def mesh_arrays(mesh):
     """Points and triangles from a usd_brep PolyBrep.
 
@@ -256,22 +337,29 @@ def mesh_arrays(mesh):
     return points, triangles
 
 
-KERNELS = {"build123d": Build123d, "cadquery": CadQuery, "smlibquery": SmlibQuery}
+KERNELS = {"build123d": Build123d, "cadquery": CadQuery, "smlibquery": SmlibQuery, "freecad": FreeCAD}
 
 
 # --------------------------------------------------------------------------- running
 
 
-def run(args):
-    report = {"ok": False, "kernel": args.kernel, "bodies": [], "warnings": [], "error": None}
+def load(name):
+    """The kernel adapter, or an error report."""
     try:
-        kernel = KERNELS[args.kernel]()
+        return KERNELS[name](), None
     except KeyError:
-        report["error"] = {"type": "UnknownKernel", "message": f"Unknown kernel {args.kernel!r}. Known: {', '.join(KERNELS)}"}
-        return report
+        return None, {"type": "UnknownKernel", "message": f"Unknown kernel {name!r}. Known: {', '.join(KERNELS)}"}
     except ImportError as e:
-        report["error"] = {"type": "KernelNotInstalled", "message": f"{args.kernel} is not installed for {sys.executable}: {e}"}
-        return report
+        return None, {"type": "KernelNotInstalled", "message": f"{name} is not installed for {sys.executable}: {e}"}
+
+
+def run(args, kernel=None):
+    report = {"ok": False, "kernel": args.kernel, "bodies": [], "warnings": [], "error": None}
+    if kernel is None:
+        kernel, err = load(args.kernel)
+        if err:
+            report["error"] = err
+            return report
     report["version"] = kernel.version()
 
     shown = []
@@ -287,6 +375,7 @@ def run(args):
     script_dir = os.path.dirname(os.path.abspath(args.script))
     sys.path.insert(0, script_dir)
     cwd = os.getcwd()
+    before = set(sys.modules)
     try:
         code = compile(source, args.script, "exec")
         os.chdir(script_dir)
@@ -307,6 +396,13 @@ def run(args):
         return report
     finally:
         os.chdir(cwd)
+        # Forget the project's own modules, so an edited helper file is read again next time.
+        for mod in set(sys.modules) - before:
+            f = getattr(sys.modules[mod], "__file__", None) or ""
+            if os.path.abspath(f).startswith(script_dir + os.sep):
+                del sys.modules[mod]
+        if sys.path and sys.path[0] == script_dir:
+            sys.path.pop(0)
 
     candidates = list(shown)
     if not candidates and "result" in namespace:
@@ -370,12 +466,39 @@ def run(args):
     return report
 
 
-def detect(name):
-    try:
-        k = KERNELS[name]()
-    except Exception as e:  # noqa: BLE001
-        return {"ok": False, "kernel": name, "error": {"type": type(e).__name__, "message": str(e)}}
+def detect(name, k=None):
+    if k is None:
+        try:
+            k = KERNELS[name]()
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "kernel": name, "error": {"type": type(e).__name__, "message": str(e)}}
     return {"ok": True, "kernel": name, "version": k.version(), "python": sys.version.split()[0], "formats": list(k.formats)}
+
+
+def serve(name):
+    """Answer one JSON request per stdin line, with the kernel loaded once."""
+    kernel, err = load(name)
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            req = json.loads(line)
+        except ValueError as e:
+            emit({"ok": False, "kernel": name, "bodies": [], "warnings": [], "error": {"type": "BadRequest", "message": str(e)}})
+            continue
+        if err:
+            emit({"ok": False, "kernel": name, "bodies": [], "warnings": [], "error": err})
+            continue
+        if req.get("detect"):
+            emit(detect(name, kernel))
+            continue
+        params = req.get("params")
+        args = argparse.Namespace(
+            kernel=name, script=req["script"], out=req["out"], formats=",".join(req.get("formats") or ["stl"]),
+            params=json.dumps(params) if params else None,
+        )
+        emit(run(args, kernel))
 
 
 def main():
@@ -386,7 +509,11 @@ def main():
     p.add_argument("--formats", default="stl")
     p.add_argument("--params")
     p.add_argument("--detect", action="store_true")
+    p.add_argument("--serve", action="store_true")
     args = p.parse_args()
+    if args.serve:
+        serve(args.kernel)
+        return
     if args.detect:
         emit(detect(args.kernel))
         return

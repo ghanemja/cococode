@@ -9,7 +9,8 @@
  * Two ways to run one:
  * - The protocol: a command that takes `--script PATH --out DIR --formats LIST` (and `--detect`) and
  *   prints a JSON report after the line @@COCO_CAD_REPORT@@. coco's own Python driver speaks it for
- *   build123d, CadQuery and smlibquery, and any other kernel can be added in settings the same way.
+ *   build123d, CadQuery, smlibquery and FreeCAD, and any other kernel can be added in settings the
+ *   same way. A command that also takes `--serve` is kept running between builds (see KernelWorker).
  * - OpenSCAD, driven through its command line directly.
  */
 import { spawn } from 'node:child_process';
@@ -94,6 +95,8 @@ export interface Kernel {
   guide: string;
   detect(signal?: AbortSignal): Promise<DetectResult>;
   build(req: BuildRequest): Promise<BuildReport>;
+  /** Stop any background process the kernel keeps. */
+  dispose?(): void;
 }
 
 /** How a kernel is configured in settings (`cad.kernels.<name>`). Every field is optional for built-in kernels. */
@@ -108,6 +111,8 @@ export interface KernelConfig {
   brep?: boolean;
   formats?: string[];
   guide?: string;
+  /** Keep one process running between builds (`--serve`). On by default for the built-in Python kernels. */
+  serve?: boolean;
 }
 
 export interface CadSettings {
@@ -184,6 +189,136 @@ function trimOutput(text: string, max = 4000): string {
   return text.length > max ? `…${text.slice(-max)}` : text;
 }
 
+/**
+ * One long-lived kernel process (`<command> --serve`), so the kernel is imported once rather than on
+ * every build: loading OpenCascade alone takes a second or two. Requests go one at a time. If the
+ * process dies, hangs past the timeout or is aborted, it is killed and the next build starts a fresh one.
+ */
+export class KernelWorker {
+  private readonly command: string[];
+  private child: ReturnType<typeof spawn> | undefined;
+  private queue: Promise<unknown> = Promise.resolve();
+  private stdout = '';
+  private stderr = '';
+  private onData: (() => void) | undefined;
+  private onExit: ((code: number | null, startError?: string) => void) | undefined;
+
+  constructor(command: string[]) {
+    this.command = command;
+  }
+
+  /** Whether a process is running now. */
+  get running(): boolean {
+    return Boolean(this.child && this.child.exitCode === null && !this.child.killed);
+  }
+
+  private start(): ReturnType<typeof spawn> {
+    if (this.child && this.running) return this.child;
+    const [cmd, ...args] = this.command;
+    const child = spawn(cmd!, [...args, '--serve'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    this.child = child;
+    this.stdout = '';
+    this.stderr = '';
+    // Events from a process that was already replaced (killed after a timeout) are ignored.
+    const current = () => this.child === child;
+    child.stdout!.on('data', (d: Buffer) => {
+      if (!current()) return;
+      this.stdout += d.toString('utf8');
+      this.onData?.();
+    });
+    child.stderr!.on('data', (d: Buffer) => {
+      if (current()) this.stderr += d.toString('utf8');
+    });
+    child.on('error', (err) => {
+      if (!current()) return;
+      this.stderr += err.message;
+      // A process that could not start (e.g. the interpreter is missing) never sends 'exit'.
+      if (child.pid === undefined) {
+        this.child = undefined;
+        const missing = (err as NodeJS.ErrnoException).code === 'ENOENT';
+        this.onExit?.(null, missing ? `${cmd} was not found. Set the Python for this kernel in settings (cad.python, or cad.kernels.<name>.python).` : `could not start ${cmd}: ${err.message}`);
+      }
+    });
+    child.stdin!.on('error', () => undefined); // EPIPE when it died; reported through 'exit'.
+    child.on('exit', (code) => {
+      if (!current()) return;
+      this.child = undefined;
+      this.onExit?.(code);
+    });
+    // An idle worker must not keep coco from exiting; its stdin closes with coco and it stops.
+    child.unref();
+    for (const stream of [child.stdin, child.stdout, child.stderr] as unknown as { unref?: () => void }[]) stream?.unref?.();
+    return child;
+  }
+
+  stop(): void {
+    this.child?.kill('SIGKILL');
+    this.child = undefined;
+  }
+
+  /** Send one request; resolves with what the script printed and the report, or why there is none. */
+  request(body: Record<string, unknown>, opts: { signal?: AbortSignal; timeoutMs: number }): Promise<{ output: string; report?: Record<string, unknown>; failure?: string; timedOut?: boolean }> {
+    const job = this.queue.then(() => this.send(body, opts));
+    this.queue = job.catch(() => undefined);
+    return job;
+  }
+
+  private send(body: Record<string, unknown>, opts: { signal?: AbortSignal; timeoutMs: number }): Promise<{ output: string; report?: Record<string, unknown>; failure?: string; timedOut?: boolean }> {
+    return new Promise((resolve) => {
+      let child: ReturnType<typeof spawn>;
+      try {
+        child = this.start();
+      } catch (err) {
+        resolve({ output: '', failure: (err as Error).message });
+        return;
+      }
+      this.stdout = '';
+      this.stderr = '';
+      let done = false;
+      const finish = (result: { output: string; report?: Record<string, unknown>; failure?: string; timedOut?: boolean }) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        opts.signal?.removeEventListener('abort', abort);
+        this.onData = undefined;
+        this.onExit = undefined;
+        child.unref();
+        resolve(result);
+      };
+      const abort = () => {
+        this.stop();
+        finish({ output: this.stdout, failure: 'The build was stopped.' });
+      };
+      const timer = setTimeout(() => {
+        this.stop();
+        finish({ output: this.stdout, timedOut: true });
+      }, opts.timeoutMs);
+      opts.signal?.addEventListener('abort', abort, { once: true });
+      this.onData = () => {
+        const at = this.stdout.indexOf(`\n${REPORT_MARKER}\n`);
+        if (at < 0) return;
+        const rest = this.stdout.slice(at + REPORT_MARKER.length + 2);
+        const end = rest.indexOf('\n');
+        if (end < 0) return;
+        let report: Record<string, unknown> | undefined;
+        try {
+          report = JSON.parse(rest.slice(0, end)) as Record<string, unknown>;
+        } catch {
+          this.stop();
+          finish({ output: this.stdout.slice(0, at), failure: 'The kernel sent a report that is not JSON.' });
+          return;
+        }
+        const output = this.stdout.slice(0, at).trimEnd();
+        this.stdout = rest.slice(end + 1);
+        finish({ output, report });
+      };
+      this.onExit = (code, startError) => finish({ output: this.stdout, failure: startError ?? `the kernel process exited (code ${code}). ${this.stderr.trim().split('\n').slice(-6).join('\n')}`.trim() });
+      child.ref();
+      child.stdin!.write(`${JSON.stringify(body)}\n`);
+    });
+  }
+}
+
 /** A kernel run through the JSON protocol. */
 export class ProtocolKernel implements Kernel {
   readonly name: string;
@@ -193,8 +328,9 @@ export class ProtocolKernel implements Kernel {
   readonly caps: KernelCaps;
   readonly guide: string;
   private readonly command: string[];
+  private readonly worker: KernelWorker | undefined;
 
-  constructor(name: string, label: string, language: string, extension: string, caps: KernelCaps, guide: string, command: string[]) {
+  constructor(name: string, label: string, language: string, extension: string, caps: KernelCaps, guide: string, command: string[], serve = false) {
     this.name = name;
     this.label = label;
     this.language = language;
@@ -202,6 +338,12 @@ export class ProtocolKernel implements Kernel {
     this.caps = caps;
     this.guide = guide;
     this.command = command;
+    this.worker = serve ? new KernelWorker(command) : undefined;
+  }
+
+  /** Stop the kernel's background process, if it has one. */
+  dispose(): void {
+    this.worker?.stop();
   }
 
   async detect(signal?: AbortSignal): Promise<DetectResult> {
@@ -222,8 +364,9 @@ export class ProtocolKernel implements Kernel {
 
   async build(req: BuildRequest): Promise<BuildReport> {
     const started = Date.now();
-    const [cmd, ...args] = this.command;
     fs.mkdirSync(req.outDir, { recursive: true });
+    if (this.worker) return this.buildInWorker(this.worker, req, started);
+    const [cmd, ...args] = this.command;
     const argv = [...args, '--script', path.resolve(req.script), '--out', path.resolve(req.outDir), '--formats', req.formats.join(',')];
     if (req.params && Object.keys(req.params).length) argv.push('--params', JSON.stringify(req.params));
     const res = await runProcess(cmd!, argv, { cwd: path.dirname(path.resolve(req.script)), signal: req.signal, timeoutMs: req.timeoutMs ?? 120_000 });
@@ -235,6 +378,23 @@ export class ProtocolKernel implements Kernel {
         : `${this.label} did not return a report (exit code ${res.code}). ${trimOutput(res.stderr.trim(), 1500)}`;
       return { ok: false, kernel: this.name, bodies: [], warnings: [], error: { type: res.timedOut ? 'Timeout' : 'KernelFailed', message }, output: trimOutput(output), elapsedMs };
     }
+    return this.fromReport(report, output, elapsedMs);
+  }
+
+  private async buildInWorker(worker: KernelWorker, req: BuildRequest, started: number): Promise<BuildReport> {
+    const timeoutMs = req.timeoutMs ?? 120_000;
+    const body: Record<string, unknown> = { script: path.resolve(req.script), out: path.resolve(req.outDir), formats: req.formats };
+    if (req.params && Object.keys(req.params).length) body.params = req.params;
+    const res = await worker.request(body, { signal: req.signal, timeoutMs });
+    const elapsedMs = Date.now() - started;
+    if (!res.report) {
+      const message = res.timedOut ? `The build took longer than ${Math.round(timeoutMs / 1000)}s and was stopped.` : `${this.label} failed: ${trimOutput(res.failure ?? 'no report', 1500)}`;
+      return { ok: false, kernel: this.name, bodies: [], warnings: [], error: { type: res.timedOut ? 'Timeout' : 'KernelFailed', message }, output: trimOutput(res.output), elapsedMs };
+    }
+    return this.fromReport(res.report, res.output, elapsedMs);
+  }
+
+  private fromReport(report: Record<string, unknown>, output: string, elapsedMs: number): BuildReport {
     return {
       ok: report.ok === true,
       kernel: this.name,
@@ -360,6 +520,18 @@ Supported: Workplane("XY") only, .workplane(offset=), .faces(">Z"/"<Z"), .center
 .hole(d, depth=None), .cutBlind(-d), .cutThruAll(), .union/.cut/.intersect, .translate, .rotate.
 No fillets, loops or branches: the script is checked before it runs, and unsupported calls are refused with a fix.`;
 
+const FREECAD_GUIDE = `FreeCAD Part workbench (Python, exact B-rep solids on OpenCascade; exports STEP, STL, IGES).
+${RESULT_RULE}
+import FreeCAD as App
+import Part
+plate = Part.makeBox(60, 40, 8, App.Vector(-30, -20, 0))    # corner at the given point
+for x in (-20, 20):
+    for y in (-10, 10):
+        plate = plate.cut(Part.makeCylinder(3, 8, App.Vector(x, y, 0)))
+result = plate
+Round edges with shape.makeFillet(radius, edges). Also Part.makeCylinder(r, h, pos, dir), Part.makeSphere, Part.makeCone, .fuse(), .common(), .extrude(App.Vector(0,0,h)) on a face,
+Part.Face(Part.Wire(edges)), shape.revolve(base, axis, 360). No GUI: do not import FreeCADGui.`;
+
 const OPENSCAD_GUIDE = `OpenSCAD (.scad, constructive solid geometry; builds meshes: STL and 3MF, no STEP).
 Units are millimetres. The top-level objects are the result.
 $fn = 64;                                   // smoothness of circles
@@ -382,10 +554,11 @@ const PYTHON_KERNELS: Record<string, Builtin> = {
   build123d: { label: 'build123d', language: 'python', extension: '.py', caps: { brep: true, formats: ['stl', 'step', 'brep', 'gltf'] }, guide: BUILD123D_GUIDE },
   cadquery: { label: 'CadQuery', language: 'python', extension: '.py', caps: { brep: true, formats: ['stl', 'step', 'brep', 'amf', '3mf', 'svg'] }, guide: CADQUERY_GUIDE },
   smlibquery: { label: 'smlibquery (SMLib)', language: 'python', extension: '.py', caps: { brep: true, formats: ['stl', 'usda', 'smb'] }, guide: SMLIBQUERY_GUIDE },
+  freecad: { label: 'FreeCAD', language: 'python', extension: '.py', caps: { brep: true, formats: ['stl', 'step', 'brep', 'iges', 'obj'] }, guide: FREECAD_GUIDE },
 };
 
 /** Kernels in the order they are preferred when none is named. */
-export const KERNEL_ORDER = ['build123d', 'smlibquery', 'cadquery', 'openscad'];
+export const KERNEL_ORDER = ['build123d', 'smlibquery', 'cadquery', 'freecad', 'openscad'];
 
 /** Every kernel coco knows: the built-in ones, then any defined in settings. */
 export function kernelRegistry(settings: Settings): Map<string, Kernel> {
@@ -394,8 +567,8 @@ export function kernelRegistry(settings: Settings): Map<string, Kernel> {
   const kernels = new Map<string, Kernel>();
   for (const [name, b] of Object.entries(PYTHON_KERNELS)) {
     const cfg = configs[name] ?? {};
-    const command = cfg.command ?? [cfg.python ?? cad.python ?? 'python3', '-I', driverPath(), '--kernel', name];
-    kernels.set(name, new ProtocolKernel(name, cfg.label ?? b.label, b.language, b.extension, b.caps, cfg.guide ?? b.guide, command));
+    const command = cfg.command ?? [cfg.python ?? defaultPython(name, cad), '-I', driverPath(), '--kernel', name];
+    kernels.set(name, new ProtocolKernel(name, cfg.label ?? b.label, b.language, b.extension, b.caps, cfg.guide ?? b.guide, command, cfg.serve ?? true));
   }
   const scadCfg = configs.openscad;
   kernels.set('openscad', scadCfg?.command ? protocolFromConfig('openscad', scadCfg) : new OpenScadKernel(cad.openscad ?? 'openscad'));
@@ -404,6 +577,16 @@ export function kernelRegistry(settings: Settings): Map<string, Kernel> {
     if (!kernels.has(name) && cfg.command?.length) kernels.set(name, protocolFromConfig(name, cfg));
   }
   return kernels;
+}
+
+/** FreeCAD ships its own Python; elsewhere the configured one, else python3. */
+function defaultPython(name: string, cad: CadSettings): string {
+  if (name === 'freecad') {
+    for (const p of ['/usr/lib/freecad/bin/python', '/Applications/FreeCAD.app/Contents/Resources/bin/python', 'C:/Program Files/FreeCAD 1.0/bin/python.exe']) {
+      if (fs.existsSync(p)) return p;
+    }
+  }
+  return cad.python ?? 'python3';
 }
 
 function protocolFromConfig(name: string, cfg: KernelConfig): Kernel {
@@ -416,6 +599,7 @@ function protocolFromConfig(name: string, cfg: KernelConfig): Kernel {
     { brep: cfg.brep ?? formats.includes('step'), formats: formats.includes('stl') ? formats : ['stl', ...formats] },
     cfg.guide ?? `${cfg.label ?? name}: ${RESULT_RULE}`,
     cfg.command!,
+    cfg.serve ?? false,
   );
 }
 

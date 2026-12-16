@@ -35,8 +35,23 @@ export class CadState {
     this.settings = settings;
   }
 
+  private cached?: { key: string; registry: Map<string, Kernel> };
+
+  /** The kernels, kept between calls so a kernel's background process is reused; rebuilt when the CAD settings change. */
   registry(): Map<string, Kernel> {
-    return kernelRegistry(this.settings());
+    const settings = this.settings();
+    const key = JSON.stringify(settings.cad ?? {});
+    if (this.cached?.key !== key) {
+      if (this.cached) for (const k of this.cached.registry.values()) k.dispose?.();
+      this.cached = { key, registry: kernelRegistry(settings) };
+    }
+    return this.cached.registry;
+  }
+
+  /** Stop every kernel's background process. */
+  dispose(): void {
+    if (this.cached) for (const k of this.cached.registry.values()) k.dispose?.();
+    this.cached = undefined;
   }
 
   /** Names of the kernels that are installed, best first. Checked once per session. */
@@ -46,12 +61,13 @@ export class CadState {
   }
 
   /**
-   * The kernel for a script: the one asked for, else the one in settings, else the one the script
-   * itself uses (its extension or its imports), else the best installed one.
+   * The kernel for a script: the one asked for, else the one the script itself uses (its extension or
+   * its imports), else the one in settings, else the best installed one.
    */
   async pick(script: string, requested?: string): Promise<Kernel> {
     const registry = this.registry();
-    const name = requested ?? this.settings().cad?.kernel ?? kernelFromScript(script, registry) ?? (await this.installed())[0];
+    // The script's own imports win over the default kernel: a CadQuery script only builds with CadQuery.
+    const name = requested ?? kernelFromScript(script, registry) ?? this.settings().cad?.kernel ?? (await this.installed())[0];
     if (!name) {
       throw new Error(`No CAD kernel is installed. Install one, for example: pip install build123d  (or install OpenSCAD). Then check with /kernel.`);
     }
@@ -80,7 +96,7 @@ export function kernelFromScript(script: string, registry: Map<string, Kernel>):
   }
   for (const name of [...KERNEL_ORDER, ...registry.keys()]) {
     if (!registry.has(name) || registry.get(name)!.extension !== ext) continue;
-    if (new RegExp(`^\\s*(?:import|from)\\s+${name}\\b`, 'm').test(text)) return name;
+    if (new RegExp(`^\\s*(?:import|from)\\s+${name}\\b`, 'mi').test(text)) return name;
   }
   return undefined;
 }
@@ -111,7 +127,7 @@ function bodyLine(b: BodyReport, mesh: Mesh | undefined): string {
 
 function formatBuild(build: LastBuild, ctx: ToolContext): string {
   const { report, kernel } = build;
-  const lines = [`Built ${shortPath(ctx, build.script)} with ${kernel.label}${report.version ? ` ${report.version}` : ''} in ${fmt(report.elapsedMs / 1000, 1)}s.`];
+  const lines = [`Built ${shortPath(ctx, build.script)} with ${kernel.label}${report.version ? ` ${report.version}` : ''} in ${report.elapsedMs < 1000 ? `${Math.max(1, Math.round(report.elapsedMs))} ms` : `${fmt(report.elapsedMs / 1000, 1)}s`}.`];
   lines.push(`${report.bodies.length} bod${report.bodies.length === 1 ? 'y' : 'ies'}:`);
   report.bodies.forEach((b, i) => lines.push(bodyLine(b, build.meshes[i])));
   const files = report.bodies.flatMap((b) => Object.values(b.files)).map((f) => shortPath(ctx, f));
