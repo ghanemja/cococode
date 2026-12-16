@@ -4,9 +4,11 @@
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
+const name = globalThis.COCO_APP_NAME ?? 'coco';
+
 const [major, minor] = process.versions.node.split('.').map(Number);
 if (major < 22 || (major === 22 && minor < 18)) {
-  process.stderr.write(`coco needs Node.js 22.18 or newer (this is ${process.versions.node}).\n`);
+  process.stderr.write(`${name} needs Node.js 22.18 or newer (this is ${process.versions.node}).\n`);
   process.exit(1);
 }
 
@@ -15,7 +17,7 @@ const src = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
 // The sources are preferred in a checkout so edits take effect without a rebuild.
 const entry = existsSync(src) && !process.env.COCO_USE_DIST ? src : dist;
 if (!existsSync(entry)) {
-  process.stderr.write('coco is not built. Run "npm run build" in the package directory.\n');
+  process.stderr.write(`${name} is not built. Run "npm run build" in the package directory.\n`);
   process.exit(1);
 }
 

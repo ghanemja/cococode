@@ -3,6 +3,7 @@
  * spec, export it. They share one CadState per session, which holds the kernel registry and the
  * most recent build.
  */
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Settings } from '../config/settings.ts';
@@ -24,10 +25,70 @@ export interface LastBuild {
   outDir: string;
   formats: string[];
   params?: Record<string, unknown>;
+  /** sha256 of the script as it was when this build was approved and run. */
+  hash?: string;
+  /** Who made this build: the agent (CadRun) or the user in the live viewer. */
+  by?: 'agent' | 'viewer';
+}
+
+export function hashFile(file: string): string | undefined {
+  try {
+    return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  } catch {
+    return undefined;
+  }
 }
 
 export class CadState {
   last?: LastBuild;
+  /** The spec the last CadCheck used, so the live viewer can re-run the checks. */
+  spec?: string;
+  private readonly listeners = new Set<(last: LastBuild) => void>();
+
+  /** Called after every successful build. Returns a function that removes the listener. */
+  onBuild(fn: (last: LastBuild) => void): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  setLast(last: LastBuild): void {
+    this.last = last;
+    for (const fn of this.listeners) {
+      try {
+        fn(last);
+      } catch {
+        // a listener must not break a build
+      }
+    }
+  }
+
+  /** The last build's script has not changed since it was approved and built. */
+  unchanged(): boolean {
+    return Boolean(this.last?.hash && hashFile(this.last.script) === this.last.hash);
+  }
+
+  /**
+   * Build the last script again with other parameter values (the live viewer's sliders). Only the
+   * exact script content that an approved build ran is rebuilt: if the file changed since, this refuses,
+   * so the viewer cannot run code nobody approved.
+   */
+  async rebuild(values: Record<string, number>, timeoutMs = 120_000): Promise<LastBuild | { error: string }> {
+    const last = this.last;
+    if (!last) return { error: 'Nothing has been built yet.' };
+    if (!this.unchanged()) return { error: 'The script changed since it was last built. Ask the agent to build it again (CadRun), then the sliders work again.' };
+    const params = { ...(last.params ?? {}), ...values };
+    const report = await last.kernel.build({ script: last.script, outDir: last.outDir, formats: last.formats, params, timeoutMs });
+    if (!report.ok) return { error: report.error ? `${report.error.type}: ${report.error.message}` : 'The build failed.' };
+    let meshes: Mesh[] = [];
+    try {
+      meshes = loadMeshes(report.bodies);
+    } catch (err) {
+      return { error: `Could not read the STL output: ${(err as Error).message}` };
+    }
+    const next: LastBuild = { ...last, report, meshes, params, by: 'viewer' };
+    this.setLast(next);
+    return next;
+  }
   private available?: Promise<string[]>;
   private readonly settings: () => Settings;
 
@@ -205,6 +266,7 @@ export function cadRunTool(state: CadState): Tool<CadRunInput> {
       }
       const formats = [...new Set(['stl', ...(input.formats ?? []).map((f) => f.toLowerCase().replace(/^\./, ''))])];
       const outDir = state.outDir(ctx, script);
+      const hash = hashFile(script);
       fs.rmSync(outDir, { recursive: true, force: true });
       ctx.onProgress?.(`Building with ${kernel.label}…`);
       const timeoutMs = (ctx.settings.cad?.timeout ?? 120) * 1000;
@@ -216,10 +278,10 @@ export function cadRunTool(state: CadState): Tool<CadRunInput> {
       } catch (err) {
         report.warnings.push(`Could not read the STL output: ${(err as Error).message}`);
       }
-      state.last = { script, kernel, report, meshes, outDir, formats, params: input.params };
+      state.setLast({ script, kernel, report, meshes, outDir, formats, params: input.params, hash, by: 'agent' });
       const size = meshes.length ? meshProperties(mergeMeshes(meshes)).size : undefined;
       return {
-        content: formatBuild(state.last, ctx),
+        content: formatBuild(state.last!, ctx),
         summary: `${report.bodies.length} bod${report.bodies.length === 1 ? 'y' : 'ies'}${size ? `, ${size.map((s) => fmt(s, 1)).join(' x ')} mm` : ''}`,
       };
     },
@@ -422,6 +484,7 @@ export function cadCheckTool(state: CadState): Tool<CadCheckInput> {
       } catch (err) {
         return errorResult((err as Error).message);
       }
+      state.spec = file;
       const failed = results.filter((r) => r.status === 'fail').length;
       return {
         content: `Checked ${shortPath(ctx, last.script)} against ${shortPath(ctx, file)}:\n${formatChecks(results)}`,
@@ -471,10 +534,15 @@ export function cadExportTool(state: CadState): Tool<CadExportInput> {
         return errorResult(`${last.kernel.label} cannot write ${format}. It writes: ${last.kernel.caps.formats.join(', ')}.${hint}`);
       }
       if (!last.report.bodies.every((b) => b.files[format])) {
+        // Writing a new format means running the script again: only the content that CadRun ran with approval.
+        if (last.kernel.name !== 'openscad' && !state.unchanged()) {
+          return errorResult(`${shortPath(ctx, last.script)} changed since it was built. Build it again with CadRun (formats: ["${format}"]), then export.`);
+        }
         const formats = [...new Set([...last.formats, format])];
         const report = await last.kernel.build({ script: last.script, outDir: last.outDir, formats, params: last.params, signal: ctx.signal, timeoutMs: (ctx.settings.cad?.timeout ?? 120) * 1000 });
         if (!report.ok) return errorResult(formatError(report, last.script, last.kernel, ctx));
-        state.last = last = { ...last, report, formats, meshes: loadMeshes(report.bodies) };
+        last = { ...last, report, formats, meshes: loadMeshes(report.bodies) };
+        state.setLast(last);
       }
       const bodies = input.body ? last.report.bodies.filter((b) => b.name === input.body) : last.report.bodies;
       if (bodies.length === 0) return errorResult(`No body named "${input.body}".`);

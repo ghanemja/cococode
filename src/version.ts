@@ -10,4 +10,11 @@ export const VERSION: string = (() => {
   }
 })();
 
-export const APP_NAME = 'coco';
+/**
+ * The command's name: "coco", or "opencad" when started as opencad (CAD first). The launcher sets it
+ * before loading anything else.
+ */
+export const APP_NAME: string = (globalThis as { COCO_APP_NAME?: string }).COCO_APP_NAME ?? 'coco';
+
+/** opencad: the CAD agent. It starts in CAD mode unless --code is given. */
+export const IS_OPENCAD = APP_NAME === 'opencad';

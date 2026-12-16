@@ -1,4 +1,27 @@
-# coco
+# opencad
+
+**Describe a part. Get a checked, printable or machinable model.** opencad is an AI CAD agent for your
+terminal: the model writes a parametric CAD script, builds it with a real CAD kernel, looks at it,
+measures it, checks it against your spec, and exports STL, 3MF or STEP. Swap the model (Claude,
+OpenAI, Gemini, local models) and swap the kernel (build123d, CadQuery, FreeCAD, smlibquery,
+OpenSCAD) the same way.
+
+```sh
+opencad login anthropic      # or any other provider; or use a local model
+opencad --view "a wall bracket for a 25 mm pipe, two M4 screw holes, printable without supports"
+```
+
+![The live view: the part, its spec checks and a slider for every dimension](docs/media/live-view.png)
+
+`--view` (or `/view` in a session) opens the **live view** in your browser. It updates as the agent
+builds, and every number at the top of the script becomes a slider: drag one and the part rebuilds in
+tens of milliseconds, with the spec checks re-run each time. "Save to script" writes the values back.
+See [CAD mode](#cad-mode).
+
+opencad is built on **coco**, a general coding agent, which is the same program: `coco` starts it for
+code, `opencad` (or `coco --cad`) for parts.
+
+## coco
 
 A coding agent for your terminal. It reads and edits files, runs commands, searches your code and checks its own work, using Claude (Claude Haiku 5.5 by default), another hosted model (OpenAI, Gemini, xAI, Mistral, DeepSeek, Groq, OpenRouter and others), or a **local model** served by Ollama, LM Studio, llama.cpp, vLLM or any OpenAI-compatible endpoint. With a local model, nothing leaves your machine unless you ask it to fetch a web page; with a hosted model, your prompts and the files coco reads are sent to that provider.
 
@@ -90,11 +113,17 @@ For LM Studio and llama.cpp the context is fixed when the model is loaded; set i
 When an Anthropic API key is available, coco uses **Claude Haiku 5.5** (`claude-haiku-5-5`) unless you name another model:
 
 ```bash
-export ANTHROPIC_API_KEY=sk-ant-...
+coco login anthropic                   # paste the key; it is checked, then saved (or: export ANTHROPIC_API_KEY=...)
 coco                                   # Claude Haiku 5.5
 coco --model claude-sonnet-5-5         # another Claude model
 coco --model anthropic/claude-opus-5-5 # provider/model also works
 ```
+
+`coco login <provider>` (or `/login` in a session) checks a key with the provider before saving it in
+`~/.coco/credentials.json`, readable only by you and kept apart from settings files so it is never
+committed by accident. `coco keys` shows which providers have one; `coco logout <provider>` removes it.
+An environment variable or a key in settings wins over a saved one. `/model` lists the models of every
+provider with a key, alongside local ones, Claude first.
 
 The key can also go in settings (`providers.anthropic.apiKey`). Without an Anthropic key, coco looks for a running local server, then for any other hosted provider with a key set. Choose one explicitly with `--provider`:
 
@@ -204,25 +233,32 @@ Type a request and press enter. While the model works you can keep typing; messa
 
 ## CAD mode
 
-`coco --cad` turns coco into a CAD agent. The model writes a parametric script, builds it with a
-CAD kernel, looks at the result, checks it against a spec, and exports files for printing or
+`opencad` (the same as `coco --cad`) is the CAD agent. The model writes a parametric script, builds
+it with a CAD kernel, looks at the result, checks it against a spec, and exports files for printing or
 machining.
 
 ```sh
-coco --cad                      # uses the first kernel it finds
-coco --cad --kernel build123d   # or pick one; /kernel switches mid-session
+opencad                         # uses the first kernel it finds
+opencad --kernel build123d      # or pick one; /kernel switches mid-session
+opencad --view                  # and open the live view
+opencad doctor                  # which kernels are installed, and how to add the others
 ```
 
 Kernels are swappable, like models:
 
 | Kernel | Language | Exact solids | Exports | Install |
 | --- | --- | --- | --- | --- |
-| `build123d` | Python | yes | STEP, STL, 3MF | `pip install build123d` |
-| `smlibquery` | Python (CadQuery-style, on NVIDIA SMLib) | yes | STL | not on PyPI yet; install from source (Python 3.12) |
-| `cadquery` | Python | yes | STEP, STL, 3MF | `pip install cadquery` |
+| `build123d` | Python | yes | STEP, STL | `pip install build123d` |
+| `smlibquery` | Python (CadQuery-style, on NVIDIA SMLib) | yes | STL | from [caddy](https://github.com/ghanemja/caddy) (`pip install smlibquery` once it is on PyPI); Python 3.12, Linux and Windows |
+| `cadquery` | Python | yes | STEP, STL, 3MF | `pip install cadquery` (in its own environment if build123d is installed) |
+| `freecad` | Python (Part workbench) | yes | STEP, STL, IGES | FreeCAD 1.0; uses FreeCAD's own Python |
 | `openscad` | OpenSCAD | no (mesh) | STL, 3MF | your package manager |
 
-Any other kernel, such as FreeCAD or a commercial one, can be added with a command that speaks the
+The Python kernels stay loaded between builds, so a rebuild takes milliseconds rather than the second
+or two it takes to load OpenCascade. Each kernel can have its own Python (`cad.kernels.<name>.python`),
+since CadQuery and build123d often need different versions of OpenCascade.
+
+Any other kernel, such as Onshape or a commercial one, can be added with a command that speaks the
 same small JSON protocol as `drivers/coco_cad_driver.py`:
 
 ```json
@@ -233,7 +269,8 @@ same small JSON protocol as `drivers/coco_cad_driver.py`:
     "python": "/path/to/venv/bin/python",
     "kernels": {
       "cadquery": { "python": "/path/to/other/venv/bin/python" },
-      "freecad": { "command": ["freecad-bridge"], "label": "FreeCAD", "formats": ["step", "stl"], "brep": true }
+      "freecad": { "python": "/Applications/FreeCAD.app/Contents/Resources/bin/python" },
+      "onshape": { "command": ["onshape-bridge"], "label": "Onshape", "formats": ["step", "stl"], "brep": true }
     }
   }
 }
@@ -252,6 +289,18 @@ The CAD tools:
 Builds run as a separate program, so coco asks before running a Python script, as it does for shell
 commands. OpenSCAD scripts cannot touch your files and run without asking. Build output goes to
 `.coco/cad/`.
+
+### The live view
+
+`/view` (or `--view`) serves a page at `http://127.0.0.1:<port>/?t=<token>` and opens it. It shows
+the last build in 3D (drag to orbit, shift-drag to pan, scroll to zoom), its size and volume, the
+checks of the last spec used with CadCheck, a slider for each top-level number in the script, and
+download links for the files. A range can be given in a comment, as OpenSCAD's Customizer reads
+them: `width = 80  # [40:160]` or `hole = 5.5  # [3:0.5:12]`.
+
+The sliders rebuild only the script content that you approved the agent to run: if the file changes
+afterwards, they stop until the agent builds it again. The page answers only on 127.0.0.1, and only
+with the random token in its address.
 
 ## Tools
 

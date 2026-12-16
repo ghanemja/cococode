@@ -1,5 +1,5 @@
 /** Built-in slash commands. They talk to the UI only through CommandIO, so they are testable without a terminal. */
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fitTranscript } from '../agent/compact.ts';
@@ -232,6 +232,19 @@ export async function doctorReport(ctl: Controller): Promise<string[]> {
   return out;
 }
 
+/** Open a URL in the default browser; does nothing where none can be opened (SSH, containers). */
+export function openUrl(url: string): void {
+  if (process.env.COCO_NO_BROWSER) return;
+  const cmd = process.platform === 'darwin' ? ['open', url] : process.platform === 'win32' ? ['cmd', '/c', 'start', '', url] : ['xdg-open', url];
+  try {
+    const child = spawn(cmd[0]!, cmd.slice(1), { stdio: 'ignore', detached: true });
+    child.on('error', () => undefined);
+    child.unref();
+  } catch {
+    // no browser here; the URL was printed
+  }
+}
+
 /** Pick a provider (unless named), ask for its key without echoing it, check it and save it. */
 async function loginFlow(ctl: Controller, io: CommandIO, named?: string): Promise<string | undefined> {
   if (!io.secret) {
@@ -422,6 +435,19 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
       const p = ctl.client.profile;
       io.print(`Model set to ${c.bold(ctl.client.model)} ${c.dim(`(${ctl.provider.name} · ${formatContext(p.contextWindow)} context · ${p.toolMode} tools)`)}`);
       for (const note of p.notes) io.print(c.yellow(`! ${note}`));
+    },
+  },
+  {
+    name: 'view',
+    description: 'Open the live 3D view of the part, with a slider for each dimension (CAD mode)',
+    async run(_args, ctl, io) {
+      try {
+        const url = await ctl.startViewer();
+        io.print(`Live view: ${c.cyan(url)}\n${c.dim('Drag to orbit, shift-drag to pan, scroll to zoom. Sliders rebuild the part; "Save to script" writes the values into it.')}`);
+        openUrl(url);
+      } catch (err) {
+        io.print(c.red((err as Error).message));
+      }
     },
   },
   {

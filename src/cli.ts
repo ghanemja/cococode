@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { doctorReport, kernelReport } from './commands/builtin.ts';
+import { doctorReport, kernelReport, openUrl } from './commands/builtin.ts';
 import { Controller, type ControllerOptions } from './core/controller.ts';
 import { parseAgentsJson, type AgentDefinition } from './config/extensions.ts';
 import { displayPath } from './config/paths.ts';
@@ -15,9 +15,9 @@ import { PERMISSION_MODES, type ImagePart, type JsonSchema, type PermissionMode 
 import { structuredOutputPrompt } from './util/structured.ts';
 import { c, formatBytes, formatCount, formatDuration, padEnd, plural, setColorEnabled } from './ui/ansi.ts';
 import type { OutputFormat } from './ui/print.ts';
-import { APP_NAME, VERSION } from './version.ts';
+import { APP_NAME, IS_OPENCAD, VERSION } from './version.ts';
 
-const HELP = `${APP_NAME} ${VERSION} - a coding agent for local models
+const HELP = `${APP_NAME} ${VERSION} - ${IS_OPENCAD ? 'the AI CAD agent: describe a part, get a checked, printable or machinable model' : 'a coding agent for local and hosted models'}
 
 Usage:
   ${APP_NAME} [options] [prompt]        start an interactive session
@@ -32,6 +32,8 @@ Options:
       --provider <name>            anthropic, openai, gemini, xai, mistral, deepseek, groq, openrouter,
                                    ollama, lmstudio, llamacpp, vllm, jan, or one from settings
       --cad                        CAD mode: design parts with a CAD kernel (build123d, OpenSCAD, ...)
+      --view                       CAD mode: open the live 3D view with sliders in the browser
+      --code                       Coding mode (the default for coco; opencad starts in CAD mode)
       --kernel <name>              CAD kernel: build123d, cadquery, smlibquery, openscad, or one from settings
       --base-url <url>             Any OpenAI-compatible endpoint, e.g. http://localhost:8080/v1
       --api-key <key>              API key for that endpoint, if it needs one
@@ -206,7 +208,9 @@ function fail(message: string): never {
 function settingsFromFlags(flags: ParsedArgs['flags']): Settings {
   const s: Settings = {};
   if (str(flags, 'model')) s.model = str(flags, 'model');
-  if (flags.cad || str(flags, 'kernel')) s.mode = 'cad';
+  if (flags.cad || flags.view || str(flags, 'kernel')) s.mode = 'cad';
+  else if (flags.code) s.mode = 'code';
+  else if (IS_OPENCAD) s.mode = 'cad';
   if (str(flags, 'kernel')) s.cad = { kernel: str(flags, 'kernel') };
   if (str(flags, 'provider')) s.provider = str(flags, 'provider');
   if (str(flags, 'base-url')) s.baseUrl = str(flags, 'base-url');
@@ -658,6 +662,11 @@ export async function main(argv: string[]): Promise<number> {
     await ctl.connectMcp();
     for (const s of (ctl.mcp?.status() ?? []).filter((x) => x.status === 'failed')) process.stderr.write(`${c.yellow(`MCP server "${s.name}" failed: ${s.error ?? ''}`)}\n`);
     await ctl.runSessionHook('SessionStart', { source: resumed ? 'resume' : 'startup' }, resumed ? 'resume' : 'startup');
+    if (flags.view) {
+      const url = await ctl.startViewer();
+      process.stderr.write(`${c.dim('Live view:')} ${c.cyan(url)}\n`);
+      openUrl(url);
+    }
     const { runPrint, streamJsonPrompts } = await import('./ui/print.ts');
     const images = list(flags, 'image') ?? [];
     const code = await runPrint(ctl, {
@@ -670,10 +679,22 @@ export async function main(argv: string[]): Promise<number> {
       includePartial: Boolean(flags['include-partial-messages']),
       disableSlashCommands: Boolean(flags['disable-slash-commands']),
     });
+    if (flags.view && ctl.viewer?.running && process.stdin.isTTY) {
+      // Keep the view open to play with the sliders until the user is done.
+      process.stderr.write(`${c.dim('The live view stays open: press ctrl+c to stop.')}\n`);
+      await new Promise<void>((resolve) => process.once('SIGINT', () => resolve()));
+    }
     await ctl.shutdown();
     return code;
   }
 
+  if (flags.view) {
+    try {
+      openUrl(await ctl.startViewer());
+    } catch (err) {
+      process.stderr.write(`${c.yellow((err as Error).message)}\n`);
+    }
+  }
   const { App } = await import('./ui/app.ts');
   const app = new App(ctl);
   app.disableSlashCommands = Boolean(flags['disable-slash-commands']);

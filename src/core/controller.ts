@@ -10,6 +10,7 @@ import { Agent } from '../agent/loop.ts';
 import { buildSubagentPrompt, buildSystemPrompt, gatherEnv, type EnvInfo } from '../agent/systemPrompt.ts';
 import { CAD_PROMPT, kernelSection } from '../cad/prompt.ts';
 import { CadState, cadTools } from '../cad/tools.ts';
+import { LiveViewer } from '../cad/viewer.ts';
 import type { Kernel } from '../cad/kernel.ts';
 import type { AgentDefinition, CustomCommand, OutputStyle, SkillDefinition } from '../config/extensions.ts';
 import { expandSkill, findAgent, loadAgents, loadCommands, loadOutputStyles, loadSkills, modelVisibleSkills, skillListing, userInvocableSkills, BUILTIN_AGENTS, BUILTIN_STYLES } from '../config/extensions.ts';
@@ -124,6 +125,7 @@ export class Controller implements RuntimeHandle {
   cad?: CadState;
   /** CAD mode: installed kernels, found when the session connects. */
   cadKernels: Kernel[] = [];
+  viewer?: LiveViewer;
 
   constructor(opts: ControllerOptions) {
     this.opts = opts;
@@ -529,7 +531,8 @@ export class Controller implements RuntimeHandle {
   async refreshKernels(): Promise<Kernel[]> {
     if (!this.cad) return [];
     this.cad.dispose();
-    this.cad = Object.assign(new CadState(() => this.settings), { last: this.cad.last });
+    this.cad = Object.assign(new CadState(() => this.settings), { last: this.cad.last, spec: this.cad.spec });
+    if (this.viewer?.running) this.viewer.retarget(this.cad);
     const names = await this.cad.installed();
     const registry = this.cad.registry();
     this.cadKernels = names.map((n) => registry.get(n)!).filter(Boolean);
@@ -537,6 +540,16 @@ export class Controller implements RuntimeHandle {
     const cadNames = new Set(cadTools(this.cad).map((t) => t.name));
     this.builtin = [...this.builtin.filter((t) => !cadNames.has(t.name)), ...cadTools(this.cad)];
     return this.cadKernels;
+  }
+
+  /** CAD mode: start the live 3D viewer (once) and return its address. */
+  async startViewer(port?: number): Promise<string> {
+    if (!this.cad) throw new Error('The live viewer is for CAD mode: start with --cad (or run opencad).');
+    if (!this.viewer?.running) {
+      this.viewer = new LiveViewer(this.cad, this.session.projectRoot);
+      await this.viewer.start(port);
+    }
+    return this.viewer.url;
   }
 
   /** CAD mode: the kernel scripts are written for: the one in settings, else the best installed one. */
@@ -911,6 +924,7 @@ export class Controller implements RuntimeHandle {
 
   async shutdown(reason = 'exit'): Promise<void> {
     this.abort();
+    this.viewer?.close();
     this.cad?.dispose();
     try {
       await Promise.race([this.runSessionHook('SessionEnd', { reason }), new Promise((r) => setTimeout(r, 5000))]);

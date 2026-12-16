@@ -12,7 +12,9 @@ import { afterEach, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { kernelRegistry, OpenScadKernel, ProtocolKernel } from '../src/cad/kernel.ts';
 import { meshFromStl, meshProperties, overhangs, section, wallThickness, type Mesh } from '../src/cad/mesh.ts';
+import { applyParams, extractParams } from '../src/cad/params.ts';
 import { renderPreview } from '../src/cad/render.ts';
+import { LiveViewer, type ViewerState } from '../src/cad/viewer.ts';
 import { formatChecks, runChecks } from '../src/cad/spec.ts';
 import { CadState, cadTools, describe as describeShape, kernelFromScript } from '../src/cad/tools.ts';
 import { SessionState } from '../src/session/state.ts';
@@ -485,5 +487,124 @@ describe('coco doctor --cad', () => {
     assert.match(res.stdout, /build123d: .*was not found|build123d: /);
     assert.match(res.stdout, /to add it: pip install build123d/);
     if (HAS_OPENSCAD) assert.match(res.stdout, /✓ OpenSCAD/);
+  });
+});
+
+// ------------------------------------------------------------------ parameters and the live viewer
+
+describe('script parameters', () => {
+  test('top-level numbers, tuples and range comments become parameters', () => {
+    const py = 'from build123d import *\nwidth = 80  # [40:160]\nw, d = 60, 40.5\nhole = 5.5  # [3:0.5:12] bolt size\n_private = 3\n  indented = 4\nname = "x"\nresult = Box(width, d, 1)\n';
+    const ps = extractParams(py, 'python');
+    assert.deepEqual(ps.map((p) => p.name), ['width', 'w', 'd', 'hole']);
+    assert.deepEqual([ps[0]!.min, ps[0]!.max], [40, 160]);
+    assert.deepEqual([ps[3]!.min, ps[3]!.step, ps[3]!.max, ps[3]!.note], [3, 0.5, 12, 'bolt size']);
+    assert.equal(ps[2]!.value, 40.5);
+    const scad = extractParams('w = 60; // [10:200]\n$fn = 64;\nt = 2.4;\ncube([w, 10, t]);\n', 'openscad');
+    assert.deepEqual(scad.map((p) => [p.name, p.value]), [['w', 60], ['t', 2.4]]);
+  });
+
+  test('values are written back in place, comments and other text untouched', () => {
+    const py = 'width = 80  # [40:160]\nw, d = 60, 40\nresult = 1\n';
+    assert.equal(applyParams(py, { width: 120, d: 45.5 }, 'python'), 'width = 120  # [40:160]\nw, d = 60, 45.5\nresult = 1\n');
+    assert.equal(applyParams('t = 2; // thick\n', { t: 3 }, 'openscad'), 't = 3; // thick\n');
+  });
+});
+
+describe('live viewer', () => {
+  /** A kernel that "builds" a box whose size is its params, so a rebuild is visible without CAD software. */
+  const BOX_KERNEL = `
+const fs = require('node:fs'); const path = require('node:path');
+const a = process.argv; const get = (k) => a[a.indexOf(k) + 1];
+const p = a.includes('--params') ? JSON.parse(get('--params')) : {};
+const text = fs.readFileSync(get('--script'), 'utf8');
+const num = (n, d) => p[n] ?? Number((new RegExp('^' + n + ' = ([\\\\d.]+)', 'm').exec(text) || [])[1] ?? d);
+const [x, y, z] = [num('w', 10), num('d', 10), num('h', 10)];
+const q = [[0,0,0],[x,0,0],[x,y,0],[0,y,0],[0,0,z],[x,0,z],[x,y,z],[0,y,z]];
+const quads = [[0,3,2,1],[4,5,6,7],[0,1,5,4],[2,3,7,6],[1,2,6,5],[3,0,4,7]];
+const buf = Buffer.alloc(84 + 12 * 50); buf.writeUInt32LE(12, 80); let o = 84;
+for (const [i,j,k,l] of quads) for (const t of [[i,j,k],[i,k,l]]) { o += 12; for (const v of t) for (const c of q[v]) { buf.writeFloatLE(c, o); o += 4; } o += 2; }
+const out = get('--out'); fs.mkdirSync(out, { recursive: true }); const stl = path.join(out, 'box.stl'); fs.writeFileSync(stl, buf);
+process.stdout.write('\\n@@COCO_CAD_REPORT@@\\n' + JSON.stringify({ ok: true, kernel: 'box', bodies: [{ name: 'box', files: { stl } }], warnings: [] }) + '\\n');
+`;
+
+  async function setup() {
+    const dir = tempProject();
+    writeFiles(dir, { 'box.cjs': BOX_KERNEL, 'part.py': 'w = 20  # [5:100]\nd = 10\nh = 5\n', 'part.spec.json': JSON.stringify({ size: { x: 20 } }) });
+    const settings = { cad: { kernel: 'box', kernels: { box: { command: [process.execPath, path.join(dir, 'box.cjs')], formats: ['stl'] } } } };
+    const state = new CadState(() => settings);
+    const tools = cadTools(state);
+    const ctx = ctxFor(dir);
+    const run = await tool(tools, 'CadRun').execute({ path: 'part.py' }, ctx);
+    assert.ok(!run.isError, run.content);
+    await tool(tools, 'CadCheck').execute({ spec: 'part.spec.json' }, ctx);
+    const viewer = new LiveViewer(state, dir);
+    const url = new URL(await viewer.start());
+    const call = (p: string, init?: RequestInit) => fetch(`${url.origin}${p}${p.includes('?') ? '&' : '?'}t=${url.searchParams.get('t')}`, init);
+    return { dir, state, viewer, url, call };
+  }
+
+  test('serves the build, rebuilds from sliders, re-runs the checks, and saves to the script', async () => {
+    const { dir, state, viewer, call } = await setup();
+    try {
+      const page = await call('/');
+      assert.match(await page.text(), /live view/);
+      const s = (await (await call('/api/state')).json()) as ViewerState;
+      assert.deepEqual(s.bodies[0]!.size, [20, 10, 5]);
+      assert.deepEqual(s.params.map((p) => [p.name, p.current, p.min, p.max]), [['w', 20, 5, 100], ['d', 10, 1, 30], ['h', 5, 1, 15]]);
+      assert.equal(s.checks?.[0]?.status, 'pass');
+      assert.equal((await call('/api/file/0/stl')).status, 200);
+      assert.equal((await call('/api/file/0/step')).status, 404);
+
+      const seen: number[] = [];
+      state.onBuild((last) => seen.push(last.meshes.length));
+      const r = await call('/api/rebuild', { method: 'POST', body: JSON.stringify({ values: { w: 42 } }) });
+      const after = (await r.json()) as ViewerState;
+      assert.equal(r.status, 200);
+      assert.deepEqual(after.bodies[0]!.size, [42, 10, 5]);
+      assert.equal(after.by, 'viewer');
+      assert.equal(after.checks?.find((c) => c.name === 'size x')?.status, 'fail');
+      assert.deepEqual(seen, [1], 'listeners hear about viewer rebuilds');
+
+      assert.equal((await call('/api/save', { method: 'POST', body: JSON.stringify({ values: { w: 42 } }) })).status, 200);
+      assert.equal(fs.readFileSync(path.join(dir, 'part.py'), 'utf8'), 'w = 42  # [5:100]\nd = 10\nh = 5\n');
+      assert.equal(state.unchanged(), true, 'saving keeps the script approved');
+
+      assert.equal((await call('/api/rebuild', { method: 'POST', body: '{"values":{"w":"rm -rf"}}' })).status, 400);
+    } finally {
+      viewer.close();
+    }
+  });
+
+  test('refuses to rebuild a script that changed since the approved build, and strangers', async () => {
+    const { dir, viewer, url, call } = await setup();
+    try {
+      fs.appendFileSync(path.join(dir, 'part.py'), 'import os  # not approved\n');
+      const r = await call('/api/rebuild', { method: 'POST', body: JSON.stringify({ values: { w: 30 } }) });
+      assert.equal(r.status, 409);
+      assert.match(((await r.json()) as { error: string }).error, /changed since it was last built/);
+      assert.equal((await fetch(`${url.origin}/api/state?t=wrong`)).status, 403);
+      const foreignOrigin = await call('/api/rebuild', { method: 'POST', headers: { origin: 'https://evil.example' }, body: '{"values":{"w":1}}' });
+      assert.equal(foreignOrigin.status, 403);
+    } finally {
+      viewer.close();
+    }
+  });
+});
+
+describe('opencad', () => {
+  test('is coco under its own name, in CAD mode', async () => {
+    const dir = tempProject();
+    const res = await new Promise<{ stdout: string }>((resolve) => {
+      const child = spawn(process.execPath, [fileURLToPath(new URL('../bin/opencad.js', import.meta.url)), 'doctor'], {
+        cwd: dir,
+        env: { ...process.env, COCO_CONFIG_DIR: path.join(dir, 'home'), NO_COLOR: '1', OLLAMA_HOST: '127.0.0.1:1', ANTHROPIC_API_KEY: '' },
+      });
+      let stdout = '';
+      child.stdout.on('data', (d: Buffer) => (stdout += d));
+      child.on('close', () => resolve({ stdout }));
+    });
+    assert.match(res.stdout, /^opencad doctor/);
+    assert.match(res.stdout, /CAD kernels/, 'CAD mode without --cad');
   });
 });

@@ -1,3 +1,4 @@
+import { APP_NAME } from '../version.ts';
 import { spawnSync } from 'node:child_process';
 import * as os from 'node:os';
 import type { PermissionMode } from '../types.ts';
@@ -55,7 +56,7 @@ export function renderEnv(env: EnvInfo): string {
   return lines.join('\n');
 }
 
-const BASE_PROMPT = `You are coco, a coding agent running in the user's terminal. You work directly in their project: you read and edit files, run commands and check the results using the tools provided.
+const BASE_PROMPT = `You are ${APP_NAME}, a coding agent running in the user's terminal. You work directly in their project: you read and edit files, run commands and check the results using the tools provided.
 
 # How to work
 - Act instead of describing. When a task needs a file changed or a command run, call the tool. Never say you did something unless a tool call did it, and never invent file contents or command output.

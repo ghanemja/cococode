@@ -1,0 +1,537 @@
+/**
+ * The live viewer: a page in the browser that shows the part in 3D as the agent builds it, with a
+ * slider for each of the script's numbers (params.ts). Moving one rebuilds the part in place, through
+ * the kernel's background process, so it takes milliseconds for most parts, and the spec checks run
+ * again on every build.
+ *
+ * It listens on 127.0.0.1 only. Every request needs the random token in the URL and a Host header
+ * naming that address, so neither other machines nor other web pages can use it. It rebuilds only the
+ * exact script content that the agent's approved CadRun built (CadState.rebuild).
+ */
+import { randomBytes } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import * as path from 'node:path';
+import { meshProperties } from './mesh.ts';
+import { applyParams, extractParams, languageOf, type Param } from './params.ts';
+import { parseSpec, runChecks, type CheckResult } from './spec.ts';
+import { hashFile, type CadState, type LastBuild } from './tools.ts';
+
+export interface ViewerState {
+  seq: number;
+  script: string;
+  kernel: string;
+  version?: string;
+  by?: 'agent' | 'viewer';
+  elapsedMs: number;
+  bodies: { index: number; name: string; size: number[]; volume?: number; area?: number; faces?: number; watertight: boolean; formats: string[] }[];
+  params: (Param & { current: number })[];
+  checks: CheckResult[] | null;
+  spec: string | null;
+  editable: boolean;
+  warnings: string[];
+}
+
+export class LiveViewer {
+  private state: CadState;
+  private readonly root: string;
+  private readonly token = randomBytes(16).toString('hex');
+  private server: http.Server | undefined;
+  private port = 0;
+  private seq = 0;
+  private readonly clients = new Set<http.ServerResponse>();
+  private unsubscribe: (() => void) | undefined;
+  private heartbeat: NodeJS.Timeout | undefined;
+
+  constructor(state: CadState, root: string) {
+    this.state = state;
+    this.root = root;
+  }
+
+  get url(): string {
+    return `http://127.0.0.1:${this.port}/?t=${this.token}`;
+  }
+
+  get running(): boolean {
+    return Boolean(this.server?.listening);
+  }
+
+  async start(port = 0): Promise<string> {
+    if (this.running) return this.url;
+    const server = http.createServer((req, res) => {
+      this.handle(req, res).catch((err: Error) => {
+        if (!res.headersSent) res.writeHead(500, { 'content-type': 'text/plain' });
+        res.end(err.message);
+      });
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, '127.0.0.1', () => resolve());
+    });
+    server.unref();
+    this.server = server;
+    this.port = (server.address() as AddressInfo).port;
+    this.unsubscribe = this.state.onBuild(() => this.broadcast());
+    this.heartbeat = setInterval(() => {
+      for (const c of this.clients) c.write(': ping\n\n');
+    }, 20_000).unref();
+    return this.url;
+  }
+
+  /** Follow another CadState (the kernels were reloaded). */
+  retarget(state: CadState): void {
+    this.unsubscribe?.();
+    this.state = state;
+    this.unsubscribe = state.onBuild(() => this.broadcast());
+  }
+
+  close(): void {
+    this.unsubscribe?.();
+    if (this.heartbeat) clearInterval(this.heartbeat);
+    for (const c of this.clients) c.end();
+    this.clients.clear();
+    this.server?.close();
+    this.server = undefined;
+  }
+
+  private broadcast(): void {
+    this.seq++;
+    for (const c of this.clients) c.write(`event: build\ndata: ${this.seq}\n\n`);
+  }
+
+  private rel(file: string): string {
+    const r = path.relative(this.root, file);
+    return r.startsWith('..') ? file : r;
+  }
+
+  /** What the page shows: the last build, its parameters and the spec checks. */
+  snapshot(): ViewerState | null {
+    const last = this.state.last;
+    if (!last) return null;
+    const withStl = last.report.bodies.filter((b) => b.files.stl && fs.existsSync(b.files.stl));
+    const bodies = last.report.bodies.map((b, index) => {
+      const mesh = last.meshes[withStl.indexOf(b)];
+      const props = mesh ? meshProperties(mesh) : undefined;
+      return { index, name: b.name, size: props?.size ?? [0, 0, 0], volume: b.volume ?? props?.volume, area: b.area ?? props?.area, faces: b.faces, watertight: props?.watertight ?? false, formats: Object.keys(b.files) };
+    });
+    let params: (Param & { current: number })[] = [];
+    try {
+      const text = fs.readFileSync(last.script, 'utf8');
+      params = extractParams(text, languageOf(last.script)).map((p) => {
+        const v = last.params?.[p.name];
+        const current = typeof v === 'number' ? v : p.value;
+        return { ...p, current, min: Math.min(p.min, current), max: Math.max(p.max, current) };
+      });
+    } catch {
+      // the script was moved or deleted
+    }
+    let checks: CheckResult[] | null = null;
+    if (this.state.spec) {
+      try {
+        checks = runChecks(parseSpec(fs.readFileSync(this.state.spec, 'utf8')), { bodies: last.report.bodies, meshes: last.meshes, caps: last.kernel.caps, kernel: last.kernel.label });
+      } catch (err) {
+        checks = [{ name: 'spec', status: 'fail', detail: (err as Error).message }];
+      }
+    }
+    return {
+      seq: this.seq,
+      script: this.rel(last.script),
+      kernel: last.kernel.label,
+      version: last.report.version,
+      by: last.by,
+      elapsedMs: last.report.elapsedMs,
+      bodies,
+      params,
+      checks,
+      spec: this.state.spec ? this.rel(this.state.spec) : null,
+      editable: this.state.unchanged(),
+      warnings: last.report.warnings,
+    };
+  }
+
+  private allowed(req: http.IncomingMessage, url: URL): boolean {
+    const host = req.headers.host ?? '';
+    if (host !== `127.0.0.1:${this.port}` && host !== `localhost:${this.port}`) return false;
+    const origin = req.headers.origin;
+    if (origin && origin !== `http://127.0.0.1:${this.port}` && origin !== `http://localhost:${this.port}`) return false;
+    return url.searchParams.get('t') === this.token;
+  }
+
+  private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? '/', `http://127.0.0.1:${this.port}`);
+    if (!this.allowed(req, url)) {
+      res.writeHead(403, { 'content-type': 'text/plain' }).end('Forbidden');
+      return;
+    }
+    const json = (status: number, body: unknown) => {
+      res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(body));
+    };
+    const route = `${req.method} ${url.pathname}`;
+    if (route === 'GET /') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'" }).end(PAGE);
+      return;
+    }
+    if (route === 'GET /api/state') return json(200, this.snapshot());
+    if (route === 'GET /api/events') {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
+      res.write(`event: hello\ndata: ${this.seq}\n\n`);
+      this.clients.add(res);
+      req.on('close', () => this.clients.delete(res));
+      return;
+    }
+    const file = /^GET \/api\/file\/(\d+)\/(\w+)$/.exec(route);
+    if (file) {
+      const last = this.state.last;
+      const body = last?.report.bodies[Number(file[1])];
+      const target = body?.files[file[2]!];
+      // Only files this build wrote, inside its output folder.
+      if (!last || !target || path.relative(last.outDir, target).startsWith('..') || !fs.existsSync(target)) {
+        res.writeHead(404).end();
+        return;
+      }
+      const download = url.searchParams.get('download') === '1';
+      res.writeHead(200, {
+        'content-type': 'application/octet-stream',
+        'cache-control': 'no-store',
+        ...(download ? { 'content-disposition': `attachment; filename="${path.basename(target).replace(/"/g, '')}"` } : {}),
+      });
+      fs.createReadStream(target).pipe(res);
+      return;
+    }
+    if (req.method === 'POST' && (url.pathname === '/api/rebuild' || url.pathname === '/api/save')) {
+      const values = await readValues(req);
+      if (!values) return json(400, { error: 'Expected {"values": {"name": number}}.' });
+      if (url.pathname === '/api/rebuild') {
+        const result = await this.state.rebuild(values);
+        return json('error' in result ? 409 : 200, 'error' in result ? result : this.snapshot());
+      }
+      return json(...this.save(values));
+    }
+    res.writeHead(404).end();
+  }
+
+  /** Write the slider values into the script, so the file stays the source of truth. */
+  private save(values: Record<string, number>): [number, unknown] {
+    const last: LastBuild | undefined = this.state.last;
+    if (!last) return [409, { error: 'Nothing has been built yet.' }];
+    if (!this.state.unchanged()) return [409, { error: 'The script changed since it was built; not overwriting it.' }];
+    const text = fs.readFileSync(last.script, 'utf8');
+    const next = applyParams(text, values, languageOf(last.script));
+    if (next !== text) fs.writeFileSync(last.script, next);
+    // Only numbers at the top level changed, which is what the last build already ran with.
+    last.hash = hashFile(last.script);
+    return [200, { saved: this.rel(last.script) }];
+  }
+}
+
+async function readValues(req: http.IncomingMessage): Promise<Record<string, number> | undefined> {
+  let body = '';
+  for await (const chunk of req) {
+    body += chunk;
+    if (body.length > 100_000) return undefined;
+  }
+  try {
+    const data = JSON.parse(body) as { values?: unknown };
+    if (!data.values || typeof data.values !== 'object') return undefined;
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(data.values)) {
+      if (!/^[A-Za-z_]\w*$/.test(k) || typeof v !== 'number' || !Number.isFinite(v)) return undefined;
+      out[k] = v;
+    }
+    return out;
+  } catch {
+    return undefined;
+  }
+}
+
+// ----------------------------------------------------------------------------- the page
+
+const PAGE = String.raw`<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>opencad · live view</title>
+<style>
+  :root { color-scheme: dark; --bg:#0f1115; --panel:#161a21; --line:#262c36; --text:#e6e9ef; --dim:#8b93a3; --accent:#5aa9ff; --ok:#3ecf8e; --bad:#ff6b6b; --warn:#f5b94a; }
+  * { box-sizing: border-box; }
+  [hidden] { display:none !important; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font:13px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+  #app { display:flex; height:100%; }
+  #stage { flex:1; position:relative; min-width:0; }
+  canvas { width:100%; height:100%; display:block; cursor:grab; }
+  canvas:active { cursor:grabbing; }
+  #hud { position:absolute; left:16px; top:14px; pointer-events:none; }
+  #hud .title { font-size:15px; font-weight:600; }
+  #hud .sub { color:var(--dim); }
+  #status { position:absolute; left:16px; bottom:14px; padding:5px 10px; border-radius:999px; background:var(--panel); border:1px solid var(--line); color:var(--dim); }
+  #status.busy { color:var(--warn); } #status.err { color:var(--bad); }
+  #tools { position:absolute; right:14px; top:12px; display:flex; gap:6px; }
+  aside { width:330px; background:var(--panel); border-left:1px solid var(--line); overflow:auto; padding:14px 16px 24px; }
+  h2 { font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:var(--dim); margin:18px 0 8px; font-weight:600; }
+  aside > h2:first-of-type { margin-top:0; }
+  .kv { display:grid; grid-template-columns: 1fr auto; gap:3px 10px; }
+  .kv span:nth-child(odd) { color:var(--dim); }
+  .check { display:flex; gap:8px; padding:3px 0; }
+  .check .s { width:14px; flex:none; text-align:center; }
+  .pass .s { color:var(--ok); } .fail .s { color:var(--bad); } .skip .s { color:var(--dim); }
+  .check .d { color:var(--dim); font-size:12px; }
+  .param { margin:10px 0; }
+  .param .top { display:flex; justify-content:space-between; align-items:center; }
+  .param input[type=number] { width:78px; background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:2px 6px; text-align:right; }
+  .param input[type=range] { width:100%; accent-color:var(--accent); }
+  .param .note { color:var(--dim); font-size:12px; }
+  button, a.btn { background:#222834; color:var(--text); border:1px solid var(--line); border-radius:7px; padding:6px 10px; font:inherit; cursor:pointer; text-decoration:none; display:inline-block; }
+  button:hover, a.btn:hover { border-color:var(--accent); }
+  button:disabled { opacity:.45; cursor:default; }
+  .row { display:flex; flex-wrap:wrap; gap:6px; }
+  .muted { color:var(--dim); }
+  .banner { padding:8px 10px; border-radius:8px; background:#2a2015; color:var(--warn); border:1px solid #4a3a1c; margin-bottom:10px; }
+  #empty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--dim); font-size:15px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="stage">
+    <canvas id="c"></canvas>
+    <div id="empty">Waiting for the first build…</div>
+    <div id="hud"><div class="title" id="title"></div><div class="sub" id="sub"></div></div>
+    <div id="tools"><button id="fit" title="Frame the part">Fit</button><button id="edges" title="Show edges">Edges</button></div>
+    <div id="status">connecting…</div>
+  </div>
+  <aside>
+    <div id="banner"></div>
+    <h2>Part</h2><div class="kv" id="props"></div>
+    <div id="checksBox" hidden><h2>Checks <span class="muted" id="specName"></span></h2><div id="checks"></div></div>
+    <h2>Parameters</h2><div id="params" class="muted">None found. Top-level numbers in the script (w = 60) become sliders.</div>
+    <div class="row" style="margin-top:10px"><button id="save" disabled>Save to script</button><button id="reset" disabled>Reset</button></div>
+    <h2>Download</h2><div class="row" id="downloads"></div>
+  </aside>
+</div>
+<script>
+"use strict";
+var T = new URLSearchParams(location.search).get("t");
+function api(p) { return p + (p.indexOf("?") < 0 ? "?" : "&") + "t=" + T; }
+var $ = function (id) { return document.getElementById(id); };
+
+// ---------------------------------------------------------------- math (column-major 4x4)
+function persp(fovy, aspect, near, far) { var f = 1 / Math.tan(fovy / 2), nf = 1 / (near - far);
+  return [f/aspect,0,0,0, 0,f,0,0, 0,0,(far+near)*nf,-1, 0,0,2*far*near*nf,0]; }
+function lookAt(e, t, u) {
+  var z = norm(sub(e, t)), x = norm(cross(u, z)), y = cross(z, x);
+  return [x[0],y[0],z[0],0, x[1],y[1],z[1],0, x[2],y[2],z[2],0, -dot(x,e),-dot(y,e),-dot(z,e),1]; }
+function mul(a, b) { var o = new Array(16); for (var i = 0; i < 4; i++) for (var j = 0; j < 4; j++) {
+  var s = 0; for (var k = 0; k < 4; k++) s += a[k*4+j] * b[i*4+k]; o[i*4+j] = s; } return o; }
+function sub(a,b){return [a[0]-b[0],a[1]-b[1],a[2]-b[2]];} function add(a,b){return [a[0]+b[0],a[1]+b[1],a[2]+b[2]];}
+function scale(a,s){return [a[0]*s,a[1]*s,a[2]*s];} function dot(a,b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];}
+function cross(a,b){return [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];}
+function norm(a){var l=Math.hypot(a[0],a[1],a[2])||1;return [a[0]/l,a[1]/l,a[2]/l];}
+
+// ---------------------------------------------------------------- STL
+function parseStl(buf) {
+  var dv = new DataView(buf), n = buf.byteLength >= 84 ? dv.getUint32(80, true) : 0, pos;
+  if (n && 84 + n * 50 === buf.byteLength) {
+    pos = new Float32Array(n * 9);
+    for (var i = 0; i < n; i++) for (var k = 0; k < 9; k++) pos[i*9+k] = dv.getFloat32(84 + i*50 + 12 + k*4, true);
+  } else {
+    var text = new TextDecoder().decode(buf), re = /vertex\s+(\S+)\s+(\S+)\s+(\S+)/g, m, arr = [];
+    while ((m = re.exec(text))) arr.push(+m[1], +m[2], +m[3]);
+    pos = new Float32Array(arr);
+  }
+  return pos;
+}
+function buildMesh(pos) {
+  var n = pos.length / 9, nor = new Float32Array(pos.length), lo = [1e30,1e30,1e30], hi = [-1e30,-1e30,-1e30];
+  var keyOf = function (i) { return Math.round(pos[i]*1e3) + "," + Math.round(pos[i+1]*1e3) + "," + Math.round(pos[i+2]*1e3); };
+  var edges = new Map(), fn = [];
+  for (var t = 0; t < n; t++) {
+    var b = t*9, a = [pos[b],pos[b+1],pos[b+2]], c1 = [pos[b+3],pos[b+4],pos[b+5]], c2 = [pos[b+6],pos[b+7],pos[b+8]];
+    var f = norm(cross(sub(c1,a), sub(c2,a))); fn.push(f);
+    for (var v = 0; v < 3; v++) { nor[b+v*3] = f[0]; nor[b+v*3+1] = f[1]; nor[b+v*3+2] = f[2];
+      for (var d = 0; d < 3; d++) { lo[d] = Math.min(lo[d], pos[b+v*3+d]); hi[d] = Math.max(hi[d], pos[b+v*3+d]); } }
+    var ks = [keyOf(b), keyOf(b+3), keyOf(b+6)];
+    for (var e = 0; e < 3; e++) { var p = ks[e], q = ks[(e+1)%3], k = p < q ? p + "|" + q : q + "|" + p;
+      var rec = edges.get(k); if (!rec) edges.set(k, { a: b + e*3, b: b + ((e+1)%3)*3, faces: [t] }); else rec.faces.push(t); }
+  }
+  // Feature edges: where two faces meet at more than ~25 degrees (seams of the tessellation are not drawn).
+  var lines = [];
+  edges.forEach(function (rec) {
+    var sharp = rec.faces.length === 2 && dot(fn[rec.faces[0]], fn[rec.faces[1]]) < 0.9;
+    if (sharp) lines.push(pos[rec.a],pos[rec.a+1],pos[rec.a+2], pos[rec.b],pos[rec.b+1],pos[rec.b+2]);
+  });
+  return { pos: pos, nor: nor, lines: new Float32Array(lines), lo: lo, hi: hi, count: n * 3 };
+}
+
+// ---------------------------------------------------------------- WebGL
+var canvas = $("c"), gl = canvas.getContext("webgl", { antialias: true });
+function shader(type, src) { var s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; }
+function program(vs, fs) { var p = gl.createProgram(); gl.attachShader(p, shader(gl.VERTEX_SHADER, vs)); gl.attachShader(p, shader(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(p); return p; }
+var shade = program(
+  "attribute vec3 p; attribute vec3 n; uniform mat4 m; varying vec3 vn; varying vec3 vp; void main(){ vn=n; vp=p; gl_Position=m*vec4(p,1.0); }",
+  "precision mediump float; varying vec3 vn; varying vec3 vp; uniform vec3 col; uniform vec3 eye;" +
+  "void main(){ vec3 n=normalize(vn); vec3 v=normalize(eye-vp); if(dot(n,v)<0.0) n=-n;" +
+  " vec3 l1=normalize(vec3(0.5,-0.6,0.8)); vec3 l2=normalize(vec3(-0.6,0.4,0.3));" +
+  " float d=max(dot(n,l1),0.0)*0.75+max(dot(n,l2),0.0)*0.25; float hemi=0.5+0.5*n.z;" +
+  " float spec=pow(max(dot(reflect(-l1,n),v),0.0),40.0)*0.25;" +
+  " gl_FragColor=vec4(col*(0.28+0.12*hemi+0.7*d)+spec,1.0); }");
+var flat = program("attribute vec3 p; uniform mat4 m; void main(){ gl_Position=m*vec4(p,1.0); gl_Position.z-=0.0006*gl_Position.w; }",
+  "precision mediump float; uniform vec4 col; void main(){ gl_FragColor=col; }");
+var COLORS = [[0.36,0.62,0.95],[0.95,0.62,0.30],[0.45,0.80,0.55],[0.85,0.45,0.75],[0.95,0.85,0.40]];
+var meshes = [], grid = null, showEdges = true;
+var cam = { yaw: -0.9, pitch: 0.55, dist: 200, target: [0,0,0], fitted: false, diag: 0 };
+
+function buffer(data) { var b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); return b; }
+function upload(m) { return { pos: buffer(m.pos), nor: buffer(m.nor), lines: buffer(m.lines), nLines: m.lines.length / 3, count: m.count, lo: m.lo, hi: m.hi }; }
+function bounds() { var lo=[1e30,1e30,1e30], hi=[-1e30,-1e30,-1e30];
+  meshes.forEach(function (m) { for (var d=0; d<3; d++) { lo[d]=Math.min(lo[d],m.lo[d]); hi[d]=Math.max(hi[d],m.hi[d]); } });
+  return meshes.length ? { lo: lo, hi: hi } : null; }
+function makeGrid(b) {
+  var size = Math.max(b.hi[0]-b.lo[0], b.hi[1]-b.lo[1]) * 1.6 + 20, step = Math.pow(10, Math.floor(Math.log10(size / 4)));
+  var cx = (b.lo[0]+b.hi[0])/2, cy = (b.lo[1]+b.hi[1])/2, z = b.lo[2], h = Math.ceil(size/2/step)*step, arr = [];
+  for (var x = -h; x <= h + 1e-9; x += step) { arr.push(cx+x, cy-h, z, cx+x, cy+h, z); arr.push(cx-h, cy+x, z, cx+h, cy+x, z); }
+  return { buf: buffer(new Float32Array(arr)), n: arr.length / 3 };
+}
+function diagonal(b) { return Math.hypot(b.hi[0]-b.lo[0], b.hi[1]-b.lo[1], b.hi[2]-b.lo[2]); }
+function fit() { var b = bounds(); if (!b) return; cam.diag = diagonal(b);
+  cam.target = scale(add(b.lo, b.hi), 0.5); cam.dist = Math.max(cam.diag * 1.5, 10); draw(); }
+
+function draw() {
+  var w = canvas.clientWidth * devicePixelRatio, h = canvas.clientHeight * devicePixelRatio;
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  gl.viewport(0, 0, w, h); gl.clearColor(0.06, 0.067, 0.085, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST);
+  if (!meshes.length) return;
+  var cp = Math.cos(cam.pitch), eye = add(cam.target, scale([cp*Math.cos(cam.yaw), cp*Math.sin(cam.yaw), Math.sin(cam.pitch)], cam.dist));
+  var mvp = mul(persp(0.7, w / h, cam.dist / 100, cam.dist * 20), lookAt(eye, cam.target, [0,0,1]));
+  gl.useProgram(flat);
+  gl.uniformMatrix4fv(gl.getUniformLocation(flat, "m"), false, mvp);
+  if (grid) { gl.uniform4fv(gl.getUniformLocation(flat, "col"), [0.2,0.23,0.28,1]); gl.bindBuffer(gl.ARRAY_BUFFER, grid.buf);
+    var gp = gl.getAttribLocation(flat, "p"); gl.enableVertexAttribArray(gp); gl.vertexAttribPointer(gp, 3, gl.FLOAT, false, 0, 0); gl.drawArrays(gl.LINES, 0, grid.n); }
+  gl.useProgram(shade);
+  gl.uniformMatrix4fv(gl.getUniformLocation(shade, "m"), false, mvp);
+  gl.uniform3fv(gl.getUniformLocation(shade, "eye"), eye);
+  var ap = gl.getAttribLocation(shade, "p"), an = gl.getAttribLocation(shade, "n");
+  meshes.forEach(function (m, i) {
+    gl.uniform3fv(gl.getUniformLocation(shade, "col"), COLORS[i % COLORS.length]);
+    gl.bindBuffer(gl.ARRAY_BUFFER, m.pos); gl.enableVertexAttribArray(ap); gl.vertexAttribPointer(ap, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, m.nor); gl.enableVertexAttribArray(an); gl.vertexAttribPointer(an, 3, gl.FLOAT, false, 0, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, m.count);
+  });
+  gl.disableVertexAttribArray(an);
+  if (showEdges) { gl.useProgram(flat); gl.uniform4fv(gl.getUniformLocation(flat, "col"), [0.05,0.06,0.08,1]);
+    var lp = gl.getAttribLocation(flat, "p");
+    meshes.forEach(function (m) { gl.bindBuffer(gl.ARRAY_BUFFER, m.lines); gl.enableVertexAttribArray(lp); gl.vertexAttribPointer(lp, 3, gl.FLOAT, false, 0, 0); gl.drawArrays(gl.LINES, 0, m.nLines); }); }
+}
+
+// orbit: drag; pan: shift-drag or right-drag; zoom: wheel
+var drag = null;
+canvas.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+canvas.addEventListener("pointerdown", function (e) { drag = { x: e.clientX, y: e.clientY, pan: e.shiftKey || e.button === 2 }; canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener("pointerup", function () { drag = null; });
+canvas.addEventListener("pointermove", function (e) {
+  if (!drag) return; var dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY;
+  if (drag.pan) { var s = cam.dist / canvas.clientHeight * 0.9, cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
+    var right = [-sy, cy, 0], up = [-Math.sin(cam.pitch)*cy, -Math.sin(cam.pitch)*sy, Math.cos(cam.pitch)];
+    cam.target = add(cam.target, add(scale(right, -dx * s), scale(up, dy * s))); }
+  else { cam.yaw -= dx * 0.008; cam.pitch = Math.max(-1.5, Math.min(1.5, cam.pitch + dy * 0.008)); }
+  draw(); });
+canvas.addEventListener("wheel", function (e) { e.preventDefault(); cam.dist *= Math.exp(e.deltaY * 0.0012); draw(); }, { passive: false });
+addEventListener("resize", draw);
+$("fit").onclick = fit;
+$("edges").onclick = function () { showEdges = !showEdges; draw(); };
+
+// ---------------------------------------------------------------- state and controls
+var state = null, values = {}, sent = null, inflight = false, pending = false;
+function fmt(n, d) { if (n === undefined || n === null || !isFinite(n)) return "?"; return (+n.toFixed(d === undefined ? 2 : d)).toString(); }
+function status(text, cls) { var s = $("status"); s.textContent = text; s.className = cls || ""; }
+function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+
+function renderPanel() {
+  var s = state;
+  $("title").textContent = s.script; $("sub").textContent = s.kernel + (s.version ? " " + s.version : "") + " · " + (s.by === "viewer" ? "rebuilt here" : "built by the agent");
+  $("banner").innerHTML = s.editable ? "" : '<div class="banner">The script changed since it was built. Ask the agent to build it again to use the sliders.</div>';
+  var size = [0,0,0], vol = 0, faces = 0, closed = true;
+  s.bodies.forEach(function (b) { vol += b.volume || 0; faces += b.faces || 0; closed = closed && b.watertight; for (var d=0; d<3; d++) size[d] = Math.max(size[d], b.size[d]); });
+  var b = bounds(); if (b) size = [b.hi[0]-b.lo[0], b.hi[1]-b.lo[1], b.hi[2]-b.lo[2]];
+  $("props").innerHTML = "<span>Size</span><span>" + size.map(function (v) { return fmt(v, 2); }).join(" × ") + " mm</span>" +
+    "<span>Volume</span><span>" + fmt(vol / 1000, 2) + " cm³</span>" +
+    "<span>Bodies</span><span>" + s.bodies.length + "</span>" + (faces ? "<span>Faces</span><span>" + faces + "</span>" : "") +
+    "<span>Closed solid</span><span>" + (closed ? "yes" : '<span style="color:var(--bad)">no</span>') + "</span>";
+  $("checksBox").hidden = !s.checks;
+  if (s.checks) { $("specName").textContent = s.spec ? "· " + s.spec : "";
+    var failed = s.checks.filter(function (c) { return c.status === "fail"; }).length;
+    $("checks").innerHTML = s.checks.map(function (c) { return '<div class="check ' + c.status + '"><span class="s">' + (c.status === "pass" ? "✓" : c.status === "fail" ? "✗" : "–") +
+      '</span><div><div>' + esc(c.name) + '</div><div class="d">' + esc(c.detail) + "</div></div></div>"; }).join("") +
+      '<div class="check"><b style="color:' + (failed ? "var(--bad)" : "var(--ok)") + '">' + (failed ? failed + " failing" : "All checks pass") + "</b></div>"; }
+  var dl = [];
+  s.bodies.forEach(function (bd) { bd.formats.forEach(function (f) { dl.push('<a class="btn" href="' + api("/api/file/" + bd.index + "/" + f + "?download=1") + '">' + (s.bodies.length > 1 ? esc(bd.name) + " " : "") + f.toUpperCase() + "</a>"); }); });
+  $("downloads").innerHTML = dl.join("") || '<span class="muted">No files.</span>';
+}
+
+function renderParams() {
+  var box = $("params"); if (!state.params.length) return;
+  box.className = ""; box.innerHTML = "";
+  state.params.forEach(function (p) {
+    if (!(p.name in values)) values[p.name] = p.current;
+    var el = document.createElement("div"); el.className = "param";
+    el.innerHTML = '<div class="top"><label>' + esc(p.name) + '</label><input type="number" step="' + p.step + '"></div>' +
+      '<input type="range" min="' + p.min + '" max="' + p.max + '" step="' + p.step + '">' + (p.note ? '<div class="note">' + esc(p.note) + "</div>" : "");
+    var num = el.querySelector("input[type=number]"), rng = el.querySelector("input[type=range]");
+    num.value = rng.value = values[p.name];
+    num.disabled = rng.disabled = !state.editable;
+    var set = function (v) { v = +v; if (!isFinite(v)) return; values[p.name] = v; num.value = rng.value = v; request(); };
+    rng.addEventListener("input", function () { set(rng.value); });
+    num.addEventListener("change", function () { if (+num.value > +rng.max) rng.max = num.value; if (+num.value < +rng.min) rng.min = num.value; set(num.value); });
+    box.appendChild(el);
+  });
+  $("reset").disabled = $("save").disabled = !state.editable;
+}
+
+function changed() { return state && state.params.some(function (p) { return values[p.name] !== p.value; }); }
+
+function request() {
+  if (inflight) { pending = true; return; }
+  inflight = true; pending = false; sent = JSON.stringify(values); status("building…", "busy");
+  fetch(api("/api/rebuild"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ values: values }) })
+    .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+    .then(function (r) { if (!r.ok) status(r.j.error, "err"); })
+    .catch(function (e) { status(String(e), "err"); })
+    .then(function () { inflight = false; if (pending && JSON.stringify(values) !== sent) request(); });
+}
+
+$("reset").onclick = function () { state.params.forEach(function (p) { values[p.name] = p.value; }); renderParams(); request(); };
+$("save").onclick = function () {
+  fetch(api("/api/save"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ values: values }) })
+    .then(function (r) { return r.json(); }).then(function (j) { status(j.error ? j.error : "saved to " + j.saved, j.error ? "err" : ""); if (!j.error) load(true); });
+};
+
+function load(resetValues) {
+  return fetch(api("/api/state")).then(function (r) { return r.json(); }).then(function (s) {
+    if (!s) { status("waiting for the first build"); return; }
+    var firstOrNew = !state || state.script !== s.script;
+    if (resetValues || firstOrNew || s.by !== "viewer") values = {};
+    state = s;
+    return Promise.all(s.bodies.filter(function (b) { return b.formats.indexOf("stl") >= 0; }).map(function (b) {
+      return fetch(api("/api/file/" + b.index + "/stl?v=" + s.seq)).then(function (r) { return r.arrayBuffer(); });
+    })).then(function (bufs) {
+      meshes = bufs.map(function (buf) { return upload(buildMesh(parseStl(buf))); });
+      var bb = bounds(); grid = bb ? makeGrid(bb) : null;
+      $("empty").hidden = meshes.length > 0;
+      // Keep the user's view while the part changes a little; frame it again when its size changes a lot.
+      var grew = bb && cam.diag && Math.abs(diagonal(bb) / cam.diag - 1) > 0.2;
+      if (!cam.fitted || firstOrNew || grew) { fit(); cam.fitted = true; }
+      renderPanel(); renderParams(); draw();
+      status((s.by === "viewer" ? "rebuilt" : "built") + " in " + (s.elapsedMs < 1000 ? Math.max(1, Math.round(s.elapsedMs)) + " ms" : fmt(s.elapsedMs / 1000, 1) + " s"));
+    });
+  });
+}
+
+var es = new EventSource(api("/api/events"));
+es.addEventListener("hello", function () { load(); });
+es.addEventListener("build", function () { load(); });
+es.onerror = function () { status("disconnected: is the session still running?", "err"); };
+draw();
+</script>
+</body>
+</html>`;

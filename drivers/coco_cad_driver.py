@@ -25,6 +25,7 @@ Which objects count as the result, in order of preference:
   3. the last top-level variable that holds a shape
 """
 import argparse
+import ast
 import json
 import math
 import os
@@ -343,6 +344,37 @@ KERNELS = {"build123d": Build123d, "cadquery": CadQuery, "smlibquery": SmlibQuer
 # --------------------------------------------------------------------------- running
 
 
+def _is_number(node):
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        node = node.operand
+    return isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool)
+
+
+def compile_with_params(source, filename, params):
+    """Compile the script, with params replacing the numbers its top-level assignments give.
+
+    `w = 60` and `w, d = 60, 40` become the param's value, so a script's own defaults are overridden by
+    name (the way OpenSCAD's -D works). Line numbers are unchanged, so errors still point at the file.
+    """
+    tree = ast.parse(source, filename)
+    numeric = {k: v for k, v in params.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
+
+    def const(value, at):
+        return ast.copy_location(ast.Constant(value), at)
+
+    for node in tree.body:
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+            continue
+        target, value = node.targets[0], node.value
+        if isinstance(target, ast.Name) and target.id in numeric and _is_number(value):
+            node.value = const(numeric[target.id], value)
+        elif isinstance(target, ast.Tuple) and isinstance(value, ast.Tuple) and len(target.elts) == len(value.elts):
+            for i, (name, v) in enumerate(zip(target.elts, value.elts)):
+                if isinstance(name, ast.Name) and name.id in numeric and _is_number(v):
+                    value.elts[i] = const(numeric[name.id], v)
+    return compile(tree, filename, "exec")
+
+
 def load(name):
     """The kernel adapter, or an error report."""
     try:
@@ -368,8 +400,8 @@ def run(args, kernel=None):
         shown.append((name, obj))
 
     namespace = {"__name__": "__main__", "__file__": os.path.abspath(args.script), "show_object": show_object, "show": show_object}
-    if args.params:
-        namespace.update(json.loads(args.params))
+    params = json.loads(args.params) if args.params else {}
+    namespace.update(params)
     with open(args.script, encoding="utf-8") as f:
         source = f.read()
     script_dir = os.path.dirname(os.path.abspath(args.script))
@@ -377,7 +409,7 @@ def run(args, kernel=None):
     cwd = os.getcwd()
     before = set(sys.modules)
     try:
-        code = compile(source, args.script, "exec")
+        code = compile_with_params(source, args.script, params) if params else compile(source, args.script, "exec")
         os.chdir(script_dir)
         exec(code, namespace)
     except SyntaxError as e:

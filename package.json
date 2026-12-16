@@ -1,9 +1,10 @@
 {
-  "name": "cococode",
+  "name": "opencad",
   "version": "0.1.0",
-  "description": "A terminal coding agent for local models (Ollama, LM Studio, llama.cpp, vLLM, any OpenAI-compatible server).",
+  "description": "opencad, the AI CAD agent: describe a part, get a parametric model built, measured, checked and exported (STL, 3MF, STEP) with swappable kernels and models. Includes coco, the coding agent it is built on.",
   "type": "module",
   "bin": {
+    "opencad": "bin/opencad.js",
     "coco": "bin/coco.js"
   },
   "files": [
