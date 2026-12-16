@@ -571,6 +571,9 @@ process.stdout.write('\\n@@COCO_CAD_REPORT@@\\n' + JSON.stringify({ ok: true, ke
       assert.equal(state.unchanged(), true, 'saving keeps the script approved');
 
       assert.equal((await call('/api/rebuild', { method: 'POST', body: '{"values":{"w":"rm -rf"}}' })).status, 400);
+      const sliced = await call('/api/slice', { method: 'POST' });
+      assert.ok([200, 404].includes(sliced.status), 'opens the slicer, or says none was found');
+      assert.ok(fs.existsSync(path.join(dir, '.coco', 'cad', 'part', 'part.3mf')));
     } finally {
       viewer.close();
     }
@@ -606,5 +609,154 @@ describe('opencad', () => {
     });
     assert.match(res.stdout, /^opencad doctor/);
     assert.match(res.stdout, /CAD kernels/, 'CAD mode without --cad');
+  });
+});
+
+const SMLIBPY_PYTHON = process.env.COCO_TEST_SMLIBPY_PYTHON;
+const hasSmlibpy = Boolean(SMLIBPY_PYTHON) && spawnSync(SMLIBPY_PYTHON!, ['-I', '-c', 'import smlibpy']).status === 0;
+
+describe('smlibpy kernel', { skip: !hasSmlibpy && 'set COCO_TEST_SMLIBPY_PYTHON to a Python with smlibpy' }, () => {
+  test('builds on SMLib, exports STEP, and its show() is captured', async () => {
+    const dir = tempProject();
+    writeFiles(dir, {
+      'plate.py': 'from smlibpy import *\nplate = Box(60, 40, 8)\nplate -= GridLocations(40, 20, 2, 2) * Cylinder(3, 8)\nshow(plate)\n',
+      'plate.spec.json': JSON.stringify({ target: ['print', 'machining'], size: { x: 60, y: 40, z: 8 }, holes: [{ diameter: 6, count: 4 }] }),
+    });
+    const state = new CadState(() => ({ cad: { kernels: { smlibpy: { python: SMLIBPY_PYTHON } } } }));
+    try {
+      const tools = cadTools(state);
+      const ctx = ctxFor(dir);
+      const run = await tool(tools, 'CadRun').execute({ path: 'plate.py', formats: ['step'] }, ctx);
+      assert.ok(!run.isError, run.content);
+      assert.match(run.content, /smlibpy \(SMLib\) 0\./);
+      assert.match(run.content, /volume 18295\.2/);
+      assert.match(run.content, /\.step/);
+      const check = await tool(tools, 'CadCheck').execute({ spec: 'plate.spec.json' }, ctx);
+      assert.ok(!check.isError, check.content);
+    } finally {
+      state.dispose();
+    }
+  });
+});
+
+describe('3MF', () => {
+  test('is a valid zip whose model holds the welded mesh in millimetres', async () => {
+    const { threeMf } = await import('../src/cad/threemf.ts');
+    const buf = threeMf([{ name: 'cube <1>', mesh: mesh(box(0, 0, 0, 10, 20, 5)) }]);
+    const dir = tempProject();
+    fs.writeFileSync(path.join(dir, 'c.3mf'), buf);
+    const unzip = spawnSync('python3', ['-c', 'import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; print(",".join(z.namelist())); print(z.read("3D/3dmodel.model").decode())', path.join(dir, 'c.3mf')], { encoding: 'utf8' });
+    assert.equal(unzip.status, 0, unzip.stderr);
+    const [names, xml] = [unzip.stdout.split('\n')[0], unzip.stdout];
+    assert.equal(names, '[Content_Types].xml,_rels/.rels,3D/3dmodel.model');
+    assert.match(xml, /unit="millimeter"/);
+    assert.match(xml, /name="cube &lt;1&gt;"/);
+    assert.equal((xml.match(/<vertex /g) ?? []).length, 8, 'corners welded');
+    assert.equal((xml.match(/<triangle /g) ?? []).length, 12);
+  });
+
+  test('every kernel offers it: made from the mesh when the kernel cannot write it', async () => {
+    const dir = tempProject();
+    writeFiles(dir, { 'box.cjs': `
+const fs = require('node:fs'); const path = require('node:path'); const a = process.argv; const get = (k) => a[a.indexOf(k) + 1];
+const out = get('--out'); fs.mkdirSync(out, { recursive: true }); const stl = path.join(out, 'b.stl');
+fs.writeFileSync(stl, 'solid b\\n' + [[0,0,0],[1,0,0],[0,1,0]].map(() => '').join('') + 'facet normal 0 0 1\\nouter loop\\nvertex 0 0 0\\nvertex 1 0 0\\nvertex 0 1 0\\nendloop\\nendfacet\\nendsolid b\\n');
+const warnings = get('--formats').includes('3mf') ? ['box cannot export 3mf.'] : [];
+process.stdout.write('\\n@@COCO_CAD_REPORT@@\\n' + JSON.stringify({ ok: true, kernel: 'box', bodies: [{ name: 'b', files: { stl } }], warnings }) + '\\n');
+`, 'p.py': 'x = 1\n' });
+    const state = new CadState(() => ({ cad: { kernel: 'box', kernels: { box: { command: [process.execPath, path.join(dir, 'box.cjs')] } } } }));
+    const tools = cadTools(state);
+    const ctx = ctxFor(dir);
+    assert.ok(state.registry().get('box')!.caps.formats.includes('3mf'));
+    const run = await tool(tools, 'CadRun').execute({ path: 'p.py', formats: ['3mf'] }, ctx);
+    assert.ok(!run.isError, run.content);
+    assert.doesNotMatch(run.content, /cannot export 3mf/);
+    assert.match(run.content, /b\.3mf/);
+    // and on export after a build without it
+    await tool(tools, 'CadRun').execute({ path: 'p.py' }, ctx);
+    const exp = await tool(tools, 'CadExport').execute({ format: '3mf', to: 'out.3mf' }, ctx);
+    assert.ok(!exp.isError, exp.content);
+    assert.ok(fs.existsSync(path.join(dir, 'out.3mf')));
+  });
+});
+
+describe('slicer hand-off', () => {
+  test('writes one 3MF of the build and opens it with the slicer from settings', async () => {
+    const { findSlicers, openInSlicer, writeBuild3mf } = await import('../src/cad/slicer.ts');
+    const dir = tempProject();
+    writeFiles(dir, { 'record.cjs': "require('node:fs').writeFileSync(require('node:path').join(__dirname, 'opened.txt'), process.argv.slice(2).join('\\n'));\n" });
+    const slicers = findSlicers({ slicer: [process.execPath, path.join(dir, 'record.cjs'), '--arrange'] });
+    assert.equal(slicers[0]!.command[0], process.execPath, 'the configured slicer comes first');
+    const stl = path.join(dir, 'out', 'a.stl');
+    fs.mkdirSync(path.dirname(stl), { recursive: true });
+    fs.writeFileSync(stl, binaryStl(mesh(box(0, 0, 0, 10, 10, 10))));
+    const last = { script: path.join(dir, 'part.py'), outDir: path.join(dir, 'out'), meshes: [mesh(box(0, 0, 0, 10, 10, 10))], report: { bodies: [{ name: 'a', files: { stl } }] } } as unknown as Parameters<typeof writeBuild3mf>[0];
+    const file = writeBuild3mf(last);
+    assert.equal(path.basename(file), 'part.3mf');
+    assert.equal((await openInSlicer(slicers[0]!, file)).ok, true);
+    for (let i = 0; i < 50 && !fs.existsSync(path.join(dir, 'opened.txt')); i++) await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(fs.readFileSync(path.join(dir, 'opened.txt'), 'utf8').split('\n'), ['--arrange', file]);
+    assert.equal((await openInSlicer({ name: 'x', command: [path.join(dir, 'no-such-slicer')] }, file)).ok, false);
+  });
+});
+
+// ------------------------------------------------------------------ opencad bench
+
+describe('opencad bench', () => {
+  test('every task has a reference solution that passes it', { skip: !hasPython('build123d') && 'set COCO_TEST_PYTHON to a Python with build123d' }, async () => {
+    const { benchTasks, lastBuild, scoreBuild } = await import('../src/cad/bench.ts');
+    for (const task of benchTasks()) {
+      const dir = tempProject();
+      fs.copyFileSync(path.resolve('bench/reference', `${task.id}.py`), path.join(dir, `${task.id}.py`));
+      const state = new CadState(() => ({ cad: { python: PYTHON } }));
+      try {
+        const run = await tool(cadTools(state), 'CadRun').execute({ path: `${task.id}.py`, formats: ['step'] }, ctxFor(dir));
+        assert.ok(!run.isError, `${task.id}: ${run.content}`);
+        const bad = scoreBuild(lastBuild(dir)!, task.spec).filter((c) => c.status !== 'pass');
+        assert.deepEqual(bad, [], task.id);
+      } finally {
+        state.dispose();
+      }
+    }
+  });
+
+  test('a mesh kernel does not pass a task that needs STEP', async () => {
+    const { formatBench } = await import('../src/cad/bench.ts');
+    const table = formatBench([{ id: 'nema17', passed: false, checks: [{ name: 'step output', status: 'skip', detail: '' }], seconds: 3, turns: 4, inputTokens: 10, outputTokens: 5 }], 'm');
+    assert.match(table, /0\/1 parts pass/);
+    assert.match(table, /step output \(not possible with this kernel\)/);
+  });
+
+  test('runs the agent on a task and scores its build itself', { skip: !HAS_OPENSCAD && 'openscad is not installed' }, async () => {
+    const SPACER = '$fn = 128;\ndifference() {\n  cylinder(h = 10, d = 12);\n  translate([0, 0, -1]) cylinder(h = 12, d = 5.2);\n}\n';
+    const server = await startMockServer([
+      { toolCalls: [{ name: 'Write', arguments: { file_path: 'spacer.scad', content: SPACER } }] },
+      { toolCalls: [{ name: 'CadRun', arguments: { path: 'spacer.scad' } }] },
+      { toolCalls: [{ name: 'CadCheck', arguments: { spec: 'task.spec.json' } }] },
+      { text: 'Done: all checks pass.' },
+    ]);
+    servers.push(server);
+    const dir = tempProject();
+    const res = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+      const env: NodeJS.ProcessEnv = { ...process.env, COCO_CONFIG_DIR: path.join(dir, 'home'), NO_COLOR: '1', OLLAMA_HOST: '127.0.0.1:1' };
+      delete env.ANTHROPIC_API_KEY;
+      const child = spawn(process.execPath, [CLI, 'bench', '--tasks', 'spacer', '--kernel', 'openscad', '--base-url', server.url, '--model', 'mock-model', '--out', path.join(dir, 'r.json')], { cwd: dir, env });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (d: Buffer) => (stdout += d));
+      child.stderr.on('data', (d: Buffer) => (stderr += d));
+      child.on('close', (code) => resolve({ code, stdout, stderr }));
+    });
+    assert.equal(res.code, 0, `${res.stdout}\n${res.stderr}`);
+    assert.match(res.stdout, /1\/1 parts pass/);
+    assert.match(res.stdout, /\| spacer \| pass \| 4 \|/);
+    const saved = JSON.parse(fs.readFileSync(path.join(dir, 'r.json'), 'utf8'));
+    assert.equal(saved.results[0].kernel, 'openscad');
+    assert.ok(saved.results[0].checks.length >= 4);
+  });
+
+  test('an unknown task is refused', async () => {
+    const { runBench } = await import('../src/cad/bench.ts');
+    await assert.rejects(runBench({ agentArgs: [], tasks: ['nope'] }), /Unknown task: nope/);
   });
 });

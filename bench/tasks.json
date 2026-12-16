@@ -1,0 +1,32 @@
+[
+  {
+    "id": "plate",
+    "prompt": "A flat mounting plate, 80 mm along x, 50 mm along y, 6 mm thick, with a 5.5 mm through hole 10 mm in from each corner (four holes). For 3D printing.",
+    "spec": { "target": "print", "size": { "x": 80, "y": 50, "z": 6, "tolerance": 0.2 }, "holes": [{ "diameter": 5.5, "count": 4, "tolerance": 0.15 }], "print": { "bed": [220, 220, 250], "minWall": 1.5 } }
+  },
+  {
+    "id": "spacer",
+    "prompt": "A round spacer for an M5 bolt: 12 mm outside diameter, 5.2 mm bore, 10 mm tall, standing on its end.",
+    "spec": { "target": "print", "size": { "x": 12, "y": 12, "z": 10, "tolerance": 0.2 }, "holes": [{ "diameter": 5.2, "count": 1, "tolerance": 0.15 }], "volume": { "min": 900, "max": 960 } }
+  },
+  {
+    "id": "standoff",
+    "prompt": "A hexagonal standoff: 10 mm across the flats, 20 mm tall along z, with a 3.2 mm through hole along its axis.",
+    "spec": { "target": "print", "size": { "z": 20, "tolerance": 0.2 }, "holes": [{ "diameter": 3.2, "count": 1, "tolerance": 0.15 }], "volume": { "min": 1525, "max": 1620 } }
+  },
+  {
+    "id": "enclosure",
+    "prompt": "An open-top box for electronics: outside 60 mm along x, 40 mm along y, 25 mm tall; 2 mm walls and a 2 mm floor; open at the top.",
+    "spec": { "target": "print", "size": { "x": 60, "y": 40, "z": 25, "tolerance": 0.2 }, "volume": { "min": 13350, "max": 13900 }, "print": { "bed": [220, 220, 250], "minWall": 1.8 } }
+  },
+  {
+    "id": "flange",
+    "prompt": "A round flange plate: 40 mm diameter, 5 mm thick, lying flat, with a 10 mm centre hole and four 4 mm holes evenly spaced on a 30 mm circle.",
+    "spec": { "target": "print", "size": { "x": 40, "y": 40, "z": 5, "tolerance": 0.2 }, "holes": [{ "diameter": 10, "count": 1, "tolerance": 0.15 }, { "diameter": 4, "count": 4, "tolerance": 0.15 }] }
+  },
+  {
+    "id": "nema17",
+    "prompt": "A mounting plate for a NEMA 17 stepper motor: 42.3 mm square (x and y), 5 mm thick, a 22.5 mm hole in the centre for the motor's boss, and four 3.4 mm holes on a 31 mm square pattern for M3 screws. It will be machined, so it needs a STEP file too.",
+    "spec": { "target": ["print", "machining"], "size": { "x": 42.3, "y": 42.3, "z": 5, "tolerance": 0.2 }, "holes": [{ "diameter": 22.5, "count": 1, "tolerance": 0.15 }, { "diameter": 3.4, "count": 4, "tolerance": 0.15 }], "machining": { "formats": ["step"] } }
+  }
+]

@@ -1,6 +1,6 @@
 """Run a CAD script with a Python CAD kernel and report what it built.
 
-This is coco's driver for the Python kernels (build123d, CadQuery, smlibquery, FreeCAD). It speaks
+This is coco's driver for the Python kernels (build123d, CadQuery, smlibquery, smlibpy, FreeCAD). It speaks
 the same protocol as any external kernel coco can be configured with:
 
     python coco_cad_driver.py --kernel NAME --script PATH --out DIR [--formats stl,step] [--params JSON]
@@ -230,6 +230,50 @@ class SmlibQuery:
         return True
 
 
+class SmlibPy:
+    """smlibpy (AWV Informatik): build123d-style algebra on NVIDIA SMLib. Exact NURBS B-rep, with STEP."""
+
+    name = "smlibpy"
+    formats = ("stl", "step", "glb", "obj")
+
+    def __init__(self):
+        import smlibpy
+
+        self.sp = smlibpy
+
+    def version(self):
+        return getattr(self.sp, "__version__", "")
+
+    def prepare(self, show_object):
+        # The script's own show() (from smlibpy import *) would open smlibpy's viewer; collect instead.
+        self.sp.show = show_object
+
+    def normalize(self, obj):
+        if not isinstance(obj, self.sp.Shape):
+            return None
+        solids = getattr(obj, "solids", None)
+        try:
+            return obj if solids is not None and len(solids() if callable(solids) else solids) > 0 else None
+        except Exception:
+            return None
+
+    def props(self, s):
+        bb = s.bbox()
+        out = {"bbox": [list(bb.min), list(bb.max)], "faces": len(s.faces()), "edges": len(s.edges()), "solids": len(s.solids())}
+        for key, fn in (("volume", lambda: s.volume), ("area", lambda: s.area), ("valid", lambda: bool(s.is_valid()))):
+            try:
+                out[key] = fn()
+            except Exception:
+                pass
+        return out
+
+    def export(self, s, fmt, path):
+        if fmt not in self.formats:
+            return False
+        s.export(path)
+        return True
+
+
 def _freecad_lib_dirs():
     """Where FreeCAD's Python modules may live, for a Python that is not FreeCAD's own."""
     prefix = sys.prefix
@@ -338,7 +382,7 @@ def mesh_arrays(mesh):
     return points, triangles
 
 
-KERNELS = {"build123d": Build123d, "cadquery": CadQuery, "smlibquery": SmlibQuery, "freecad": FreeCAD}
+KERNELS = {"build123d": Build123d, "cadquery": CadQuery, "smlibquery": SmlibQuery, "smlibpy": SmlibPy, "freecad": FreeCAD}
 
 
 # --------------------------------------------------------------------------- running
@@ -399,6 +443,8 @@ def run(args, kernel=None):
     def show_object(obj, name=None, options=None, **_):
         shown.append((name, obj))
 
+    if hasattr(kernel, "prepare"):
+        kernel.prepare(show_object)
     namespace = {"__name__": "__main__", "__file__": os.path.abspath(args.script), "show_object": show_object, "show": show_object}
     params = json.loads(args.params) if args.params else {}
     namespace.update(params)

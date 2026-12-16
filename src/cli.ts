@@ -82,6 +82,7 @@ Commands:
   ${APP_NAME} login [provider]          Save an API key (Anthropic, OpenAI, Gemini, ...); checked before it is saved
   ${APP_NAME} logout <provider>         Remove a saved key
   ${APP_NAME} keys                      Show which providers have a key
+  ${APP_NAME} bench [--tasks a,b] [--out file.json]   Score a model at designing parts (uses --model, --kernel, ...)
   ${APP_NAME} models                    List models on running local servers
   ${APP_NAME} doctor [--probe]          Check the setup; --probe also tests the model with live tool calls
   ${APP_NAME} sessions                  List saved conversations for this directory
@@ -103,7 +104,7 @@ const VALUE_FLAGS = new Set([
   'model', 'provider', 'base-url', 'api-key', 'context', 'max-output-tokens', 'tool-mode', 'permission-mode',
   'system-prompt', 'system-prompt-file', 'append-system-prompt', 'output-format', 'max-turns', 'settings',
   'scope', 'transport', 'input-format', 'append-system-prompt-file', 'session-id', 'name', 'effort', 'fallback-model', 'agent', 'agents', 'setting-sources', 'json-schema',
-  'debug-file', 'kernel',
+  'debug-file', 'kernel', 'tasks', 'out', 'timeout',
 ]);
 const LIST_FLAGS = new Set(['allowedTools', 'allowed-tools', 'disallowedTools', 'disallowed-tools', 'tools', 'add-dir', 'mcp-config', 'env', 'header', 'image']);
 const OPTIONAL_VALUE_FLAGS = new Set(['resume']);
@@ -309,6 +310,28 @@ async function cmdLogout(providerArg?: string): Promise<number> {
   return 0;
 }
 
+async function cmdBench(flags: ParsedArgs['flags']): Promise<number> {
+  const { runBench, formatBench } = await import('./cad/bench.ts');
+  const pass: string[] = [];
+  for (const name of ['model', 'provider', 'base-url', 'api-key', 'kernel', 'context', 'effort']) {
+    const v = str(flags, name);
+    if (v) pass.push(`--${name}`, v);
+  }
+  const tasks = str(flags, 'tasks')?.split(',').map((t) => t.trim()).filter(Boolean);
+  const timeout = Number(str(flags, 'timeout') ?? 600);
+  let results;
+  try {
+    results = await runBench({ agentArgs: pass, tasks, timeoutMs: timeout * 1000, onProgress: (line) => process.stderr.write(`${c.dim(line)}\n`) });
+  } catch (err) {
+    return fail((err as Error).message);
+  }
+  const label = [str(flags, 'model') ?? 'default model', str(flags, 'kernel')].filter(Boolean).join(' · ');
+  process.stdout.write(`${formatBench(results, label)}\n`);
+  const out = str(flags, 'out');
+  if (out) fs.writeFileSync(out, `${JSON.stringify({ label, version: VERSION, at: new Date().toISOString(), results }, null, 2)}\n`);
+  return results.every((r) => r.passed) ? 0 : 1;
+}
+
 async function cmdKeys(): Promise<number> {
   const { keyLines } = await import('./commands/login.ts');
   process.stdout.write(`${c.bold('API keys')}\n${keyLines(loadSettings({ projectRoot: process.cwd() }).merged).join('\n')}\n`);
@@ -500,6 +523,7 @@ export async function main(argv: string[]): Promise<number> {
   if (sub === 'login') return cmdLogin(positional[1]);
   if (sub === 'logout') return cmdLogout(positional[1]);
   if (sub === 'keys') return cmdKeys();
+  if (sub === 'bench') return cmdBench(flags);
   if (sub === 'models') return cmdModels();
   if (sub === 'sessions') return cmdSessions();
   if (sub === 'config') return cmdConfig({ flags, positional: positional.slice(1) });

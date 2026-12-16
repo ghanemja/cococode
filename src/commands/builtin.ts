@@ -160,6 +160,7 @@ export function contextReport(ctl: Controller): string[] {
 const KERNEL_INSTALL: Record<string, string> = {
   build123d: 'pip install build123d',
   cadquery: 'pip install cadquery (in its own environment if build123d is installed; then set cad.kernels.cadquery.python)',
+  smlibpy: 'pip install smlibpy',
   smlibquery: 'install smlibquery (Python 3.12) and set cad.kernels.smlibquery.python if it has its own environment',
   freecad: "install FreeCAD 1.0, then set cad.kernels.freecad.python to FreeCAD's own Python",
   openscad: 'install OpenSCAD from openscad.org or your package manager',
@@ -448,6 +449,29 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
       } catch (err) {
         io.print(c.red((err as Error).message));
       }
+    },
+  },
+  {
+    name: 'slice',
+    description: 'Send the part to your slicer (Bambu Studio, OrcaSlicer, PrusaSlicer, Cura) as 3MF',
+    argumentHint: '[slicer]',
+    async run(args, ctl, io) {
+      const last = ctl.cad?.last;
+      if (!last) {
+        io.print(c.yellow(ctl.cad ? 'Nothing built yet: ask for a part first.' : 'The slicer hand-off is for CAD mode (opencad, or coco --cad).'));
+        return;
+      }
+      const { findSlicers, openInSlicer, writeBuild3mf } = await import('../cad/slicer.ts');
+      const file = writeBuild3mf(last);
+      const slicers = findSlicers(ctl.settings.cad);
+      const wanted = args.trim().toLowerCase();
+      const slicer = wanted ? slicers.find((s) => s.name.toLowerCase().includes(wanted)) : slicers[0];
+      if (!slicer) {
+        io.print(`Wrote ${c.cyan(displayPath(file, ctl.session.cwd))}. ${wanted ? `"${args.trim()}" was not found. ` : 'No slicer found. '}Open it in your slicer, or set cad.slicer in settings (e.g. ["prusa-slicer"]).`);
+        return;
+      }
+      const r = await openInSlicer(slicer, file);
+      io.print(r.ok ? `Opened ${c.cyan(displayPath(file, ctl.session.cwd))} in ${slicer.name}.` : c.red(`Could not start ${slicer.name}: ${r.error}. The file is at ${displayPath(file, ctl.session.cwd)}.`));
     },
   },
   {

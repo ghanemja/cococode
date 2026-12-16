@@ -127,6 +127,8 @@ export interface CadSettings {
   outputDir?: string;
   /** Seconds a build may take. Default 120. */
   timeout?: number;
+  /** Slicer for /slice: a command (with arguments) that takes the 3MF path last. Found automatically when unset. */
+  slicer?: string | string[];
 }
 
 /** The Python driver that ships with coco (drivers/coco_cad_driver.py). */
@@ -520,6 +522,17 @@ Supported: Workplane("XY") only, .workplane(offset=), .faces(">Z"/"<Z"), .center
 .hole(d, depth=None), .cutBlind(-d), .cutThruAll(), .union/.cut/.intersect, .translate, .rotate.
 No fillets, loops or branches: the script is checked before it runs, and unsupported calls are refused with a fix.`;
 
+const SMLIBPY_GUIDE = `smlibpy (Python, build123d-style algebra on NVIDIA SMLib exact NURBS solids; exports STEP and STL).
+${RESULT_RULE}
+from smlibpy import *
+plate = Box(60, 40, 8)                                        # centred on the origin
+plate = plate.fillet(plate.edges().parallel_to(Z), 4)         # round the vertical edges
+plate -= GridLocations(40, 20, 2, 2) * Cylinder(3, 8)         # four through holes
+plate -= Rectangle(20, 10).on(plate.faces().top()).extrude(-2)  # a pocket in the top face
+result = plate
+Shapes are values: + fuses, - cuts, & intersects; every operation returns a new part. Also Cone, Sphere,
+Circle(r).extrude(h), PolarLocations(r, n), CounterBoreHole, .chamfer(edges, d), .shell(faces, t), .mirror().`;
+
 const FREECAD_GUIDE = `FreeCAD Part workbench (Python, exact B-rep solids on OpenCascade; exports STEP, STL, IGES).
 ${RESULT_RULE}
 import FreeCAD as App
@@ -551,14 +564,15 @@ interface Builtin {
 }
 
 const PYTHON_KERNELS: Record<string, Builtin> = {
-  build123d: { label: 'build123d', language: 'python', extension: '.py', caps: { brep: true, formats: ['stl', 'step', 'brep', 'gltf'] }, guide: BUILD123D_GUIDE },
+  build123d: { label: 'build123d', language: 'python', extension: '.py', caps: { brep: true, formats: ['stl', 'step', '3mf', 'brep', 'gltf'] }, guide: BUILD123D_GUIDE },
   cadquery: { label: 'CadQuery', language: 'python', extension: '.py', caps: { brep: true, formats: ['stl', 'step', 'brep', 'amf', '3mf', 'svg'] }, guide: CADQUERY_GUIDE },
-  smlibquery: { label: 'smlibquery (SMLib)', language: 'python', extension: '.py', caps: { brep: true, formats: ['stl', 'usda', 'smb'] }, guide: SMLIBQUERY_GUIDE },
-  freecad: { label: 'FreeCAD', language: 'python', extension: '.py', caps: { brep: true, formats: ['stl', 'step', 'brep', 'iges', 'obj'] }, guide: FREECAD_GUIDE },
+  smlibquery: { label: 'smlibquery (SMLib)', language: 'python', extension: '.py', caps: { brep: true, formats: ['stl', '3mf', 'usda', 'smb'] }, guide: SMLIBQUERY_GUIDE },
+  smlibpy: { label: 'smlibpy (SMLib)', language: 'python', extension: '.py', caps: { brep: true, formats: ['stl', 'step', '3mf', 'glb', 'obj'] }, guide: SMLIBPY_GUIDE },
+  freecad: { label: 'FreeCAD', language: 'python', extension: '.py', caps: { brep: true, formats: ['stl', 'step', '3mf', 'brep', 'iges', 'obj'] }, guide: FREECAD_GUIDE },
 };
 
 /** Kernels in the order they are preferred when none is named. */
-export const KERNEL_ORDER = ['build123d', 'smlibquery', 'cadquery', 'freecad', 'openscad'];
+export const KERNEL_ORDER = ['build123d', 'smlibpy', 'smlibquery', 'cadquery', 'freecad', 'openscad'];
 
 /** Every kernel coco knows: the built-in ones, then any defined in settings. */
 export function kernelRegistry(settings: Settings): Map<string, Kernel> {
@@ -596,7 +610,8 @@ function protocolFromConfig(name: string, cfg: KernelConfig): Kernel {
     cfg.label ?? name,
     cfg.language ?? 'python',
     cfg.extension ?? '.py',
-    { brep: cfg.brep ?? formats.includes('step'), formats: formats.includes('stl') ? formats : ['stl', ...formats] },
+    // 3MF is made from the STL when the kernel cannot write it (threemf.ts).
+    { brep: cfg.brep ?? formats.includes('step'), formats: [...new Set(['stl', ...formats, '3mf'])] },
     cfg.guide ?? `${cfg.label ?? name}: ${RESULT_RULE}`,
     cfg.command!,
     cfg.serve ?? false,

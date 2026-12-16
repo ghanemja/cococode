@@ -13,6 +13,7 @@ import { KERNEL_ORDER, detectKernels, kernelRegistry, type BodyReport, type Buil
 import { meshFromStl, meshProperties, mergeMeshes, overhangs, section, wallThickness, type Mesh } from './mesh.ts';
 import { renderPreview, type ViewName } from './render.ts';
 import { formatChecks, parseSpec, runChecks } from './spec.ts';
+import { threeMf } from './threemf.ts';
 
 const fmt = (n: number | undefined, digits = 2): string =>
   n === undefined || !Number.isFinite(n) ? '?' : Number.isInteger(n) ? String(n) : n.toFixed(digits).replace(/\.?0+$/, '');
@@ -29,6 +30,26 @@ export interface LastBuild {
   hash?: string;
   /** Who made this build: the agent (CadRun) or the user in the live viewer. */
   by?: 'agent' | 'viewer';
+}
+
+/** build.json next to a build's files: what was built, by which kernel, so other programs (opencad bench) can find it. */
+export interface BuildRecord {
+  script: string;
+  kernel: string;
+  caps: { brep: boolean; formats: string[] };
+  bodies: BodyReport[];
+  params?: Record<string, unknown>;
+  by?: 'agent' | 'viewer';
+  at: string;
+}
+
+function writeBuildRecord(last: LastBuild): void {
+  const record: BuildRecord = { script: last.script, kernel: last.kernel.name, caps: last.kernel.caps, bodies: last.report.bodies, params: last.params, by: last.by, at: new Date().toISOString() };
+  try {
+    fs.writeFileSync(path.join(last.outDir, 'build.json'), `${JSON.stringify(record, null, 2)}\n`);
+  } catch {
+    // the output folder is gone; nothing to record
+  }
 }
 
 export function hashFile(file: string): string | undefined {
@@ -53,6 +74,7 @@ export class CadState {
 
   setLast(last: LastBuild): void {
     this.last = last;
+    writeBuildRecord(last);
     for (const fn of this.listeners) {
       try {
         fn(last);
@@ -82,6 +104,7 @@ export class CadState {
     let meshes: Mesh[] = [];
     try {
       meshes = loadMeshes(report.bodies);
+      addMeshFormats(report, meshes, last.formats);
     } catch (err) {
       return { error: `Could not read the STL output: ${(err as Error).message}` };
     }
@@ -166,6 +189,24 @@ function loadMeshes(bodies: BodyReport[]): Mesh[] {
   return bodies.filter((b) => b.files.stl && fs.existsSync(b.files.stl)).map((b) => meshFromStl(fs.readFileSync(b.files.stl!)));
 }
 
+/**
+ * Formats made from the mesh when the kernel cannot write them: 3MF, for slicers. Writes
+ * `<body>.3mf` next to the body's STL and drops the kernel's "cannot export 3mf" warning.
+ */
+export function addMeshFormats(report: BuildReport, meshes: Mesh[], formats: string[]): void {
+  if (!formats.includes('3mf')) return;
+  const withStl = report.bodies.filter((b) => b.files.stl && fs.existsSync(b.files.stl));
+  let made = false;
+  withStl.forEach((b, i) => {
+    if (b.files['3mf'] || !meshes[i]) return;
+    const file = b.files.stl!.replace(/\.stl$/i, '') + '.3mf';
+    fs.writeFileSync(file, threeMf([{ name: b.name, mesh: meshes[i]! }]));
+    b.files['3mf'] = file;
+    made = true;
+  });
+  if (made) report.warnings = report.warnings.filter((w) => !/cannot export 3mf/i.test(w));
+}
+
 function bodyLine(b: BodyReport, mesh: Mesh | undefined): string {
   const parts: string[] = [];
   if (b.bbox) {
@@ -239,8 +280,8 @@ export function cadRunTool(state: CadState): Tool<CadRunInput> {
     parameters: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: 'The CAD script (.py for build123d / CadQuery / smlibquery, .scad for OpenSCAD).' },
-        kernel: { type: 'string', description: 'Kernel to use, e.g. build123d, cadquery, smlibquery, openscad. Usually not needed.' },
+        path: { type: 'string', description: 'The CAD script (.py for build123d / CadQuery / smlibpy / smlibquery / FreeCAD, .scad for OpenSCAD).' },
+        kernel: { type: 'string', description: 'Kernel to use, e.g. build123d, cadquery, smlibpy, smlibquery, freecad, openscad. Usually not needed.' },
         formats: { type: 'array', items: { type: 'string' }, description: 'Extra formats to write, e.g. ["step"] or ["3mf"]. STL is always written.' },
         params: { type: 'object', description: 'Named values the script can use (for parametric variants).' },
       },
@@ -275,6 +316,7 @@ export function cadRunTool(state: CadState): Tool<CadRunInput> {
       let meshes: Mesh[] = [];
       try {
         meshes = loadMeshes(report.bodies);
+        addMeshFormats(report, meshes, formats);
       } catch (err) {
         report.warnings.push(`Could not read the STL output: ${(err as Error).message}`);
       }
@@ -508,7 +550,7 @@ export function cadExportTool(state: CadState): Tool<CadExportInput> {
     name: 'CadExport',
     description:
       'Save the last build in a format (step, stl, 3mf, ...) at a path in the project. Rebuilds with that format when it was not written yet. ' +
-      'STEP needs a kernel with exact solids (build123d, CadQuery); OpenSCAD and smlibquery cannot write it.',
+      'STEP needs a kernel with exact solids (build123d, CadQuery, smlibpy, FreeCAD); OpenSCAD and smlibquery cannot write it.',
     parameters: {
       type: 'object',
       properties: {
@@ -530,9 +572,11 @@ export function cadExportTool(state: CadState): Tool<CadExportInput> {
       if (!last) return errorResult('Nothing to export yet: build a script with CadRun first.');
       const format = input.format.toLowerCase().replace(/^\./, '');
       if (!last.kernel.caps.formats.includes(format)) {
-        const hint = format === 'step' ? ' STEP needs exact solids: rewrite the part for build123d or CadQuery to get one.' : '';
+        const hint = format === 'step' ? ' STEP needs exact solids: rewrite the part for build123d, CadQuery, smlibpy or FreeCAD to get one.' : '';
         return errorResult(`${last.kernel.label} cannot write ${format}. It writes: ${last.kernel.caps.formats.join(', ')}.${hint}`);
       }
+      // 3MF comes from the mesh already built: no need to run the script again.
+      if (format === '3mf') addMeshFormats(last.report, last.meshes, ['3mf']);
       if (!last.report.bodies.every((b) => b.files[format])) {
         // Writing a new format means running the script again: only the content that CadRun ran with approval.
         if (last.kernel.name !== 'openscad' && !state.unchanged()) {
@@ -541,7 +585,9 @@ export function cadExportTool(state: CadState): Tool<CadExportInput> {
         const formats = [...new Set([...last.formats, format])];
         const report = await last.kernel.build({ script: last.script, outDir: last.outDir, formats, params: last.params, signal: ctx.signal, timeoutMs: (ctx.settings.cad?.timeout ?? 120) * 1000 });
         if (!report.ok) return errorResult(formatError(report, last.script, last.kernel, ctx));
-        last = { ...last, report, formats, meshes: loadMeshes(report.bodies) };
+        const meshes = loadMeshes(report.bodies);
+        addMeshFormats(report, meshes, formats);
+        last = { ...last, report, formats, meshes };
         state.setLast(last);
       }
       const bodies = input.body ? last.report.bodies.filter((b) => b.name === input.body) : last.report.bodies;

@@ -546,7 +546,7 @@ export class Controller implements RuntimeHandle {
   async startViewer(port?: number): Promise<string> {
     if (!this.cad) throw new Error('The live viewer is for CAD mode: start with --cad (or run opencad).');
     if (!this.viewer?.running) {
-      this.viewer = new LiveViewer(this.cad, this.session.projectRoot);
+      this.viewer = new LiveViewer(this.cad, this.session.projectRoot, () => this.settings.cad);
       await this.viewer.start(port);
     }
     return this.viewer.url;

@@ -17,6 +17,8 @@ import { meshProperties } from './mesh.ts';
 import { applyParams, extractParams, languageOf, type Param } from './params.ts';
 import { parseSpec, runChecks, type CheckResult } from './spec.ts';
 import { hashFile, type CadState, type LastBuild } from './tools.ts';
+import type { CadSettings } from './kernel.ts';
+import { findSlicers, openInSlicer, writeBuild3mf } from './slicer.ts';
 
 export interface ViewerState {
   seq: number;
@@ -31,6 +33,8 @@ export interface ViewerState {
   spec: string | null;
   editable: boolean;
   warnings: string[];
+  /** Name of the slicer "Send to slicer" opens, if one is installed. */
+  slicer: string | null;
 }
 
 export class LiveViewer {
@@ -44,9 +48,20 @@ export class LiveViewer {
   private unsubscribe: (() => void) | undefined;
   private heartbeat: NodeJS.Timeout | undefined;
 
-  constructor(state: CadState, root: string) {
+  private readonly cadSettings: () => CadSettings | undefined;
+
+  constructor(state: CadState, root: string, cadSettings: () => CadSettings | undefined = () => undefined) {
     this.state = state;
     this.root = root;
+    this.cadSettings = cadSettings;
+  }
+
+  private slicerCache?: { key: string; name: string | null };
+
+  private slicerName(): string | null {
+    const key = JSON.stringify(this.cadSettings()?.slicer ?? null);
+    if (this.slicerCache?.key !== key) this.slicerCache = { key, name: findSlicers(this.cadSettings())[0]?.name ?? null };
+    return this.slicerCache.name;
   }
 
   get url(): string {
@@ -147,6 +162,7 @@ export class LiveViewer {
       spec: this.state.spec ? this.rel(this.state.spec) : null,
       editable: this.state.unchanged(),
       warnings: last.report.warnings,
+      slicer: this.slicerName(),
     };
   }
 
@@ -198,6 +214,15 @@ export class LiveViewer {
       });
       fs.createReadStream(target).pipe(res);
       return;
+    }
+    if (route === 'POST /api/slice') {
+      const last = this.state.last;
+      if (!last) return json(409, { error: 'Nothing has been built yet.' });
+      const slicer = findSlicers(this.cadSettings())[0];
+      const file = writeBuild3mf(last);
+      if (!slicer) return json(404, { error: `No slicer found. Wrote ${this.rel(file)}; set cad.slicer in settings to open it automatically.` });
+      const r = await openInSlicer(slicer, file);
+      return json(r.ok ? 200 : 500, r.ok ? { opened: this.rel(file), slicer: slicer.name } : { error: `Could not start ${slicer.name}: ${r.error}` });
     }
     if (req.method === 'POST' && (url.pathname === '/api/rebuild' || url.pathname === '/api/save')) {
       const values = await readValues(req);
@@ -306,6 +331,7 @@ const PAGE = String.raw`<!DOCTYPE html>
     <div id="checksBox" hidden><h2>Checks <span class="muted" id="specName"></span></h2><div id="checks"></div></div>
     <h2>Parameters</h2><div id="params" class="muted">None found. Top-level numbers in the script (w = 60) become sliders.</div>
     <div class="row" style="margin-top:10px"><button id="save" disabled>Save to script</button><button id="reset" disabled>Reset</button></div>
+    <h2>Print</h2><div class="row"><button id="slice" title="Open the part as 3MF in your slicer">Send to slicer</button></div>
     <h2>Download</h2><div class="row" id="downloads"></div>
   </aside>
 </div>
@@ -467,6 +493,7 @@ function renderPanel() {
   var dl = [];
   s.bodies.forEach(function (bd) { bd.formats.forEach(function (f) { dl.push('<a class="btn" href="' + api("/api/file/" + bd.index + "/" + f + "?download=1") + '">' + (s.bodies.length > 1 ? esc(bd.name) + " " : "") + f.toUpperCase() + "</a>"); }); });
   $("downloads").innerHTML = dl.join("") || '<span class="muted">No files.</span>';
+  $("slice").textContent = s.slicer ? "Open in " + s.slicer : "Send to slicer";
 }
 
 function renderParams() {
@@ -500,6 +527,11 @@ function request() {
     .then(function () { inflight = false; if (pending && JSON.stringify(values) !== sent) request(); });
 }
 
+$("slice").onclick = function () {
+  status("opening the slicer…", "busy");
+  fetch(api("/api/slice"), { method: "POST" }).then(function (r) { return r.json(); })
+    .then(function (j) { status(j.error ? j.error : "opened in " + j.slicer, j.error ? "err" : ""); });
+};
 $("reset").onclick = function () { state.params.forEach(function (p) { values[p.name] = p.value; }); renderParams(); request(); };
 $("save").onclick = function () {
   fetch(api("/api/save"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ values: values }) })

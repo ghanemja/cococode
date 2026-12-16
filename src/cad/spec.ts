@@ -164,7 +164,7 @@ export function runChecks(spec: PartSpec, part: BuiltPart): CheckResult[] {
   if (want.has('machining')) {
     const formats = spec.machining?.formats ?? ['step'];
     if (!part.caps.brep) {
-      results.push({ name: 'exact solid', status: 'skip', detail: `${part.kernel} builds meshes only; machining output needs a B-rep kernel (build123d, CadQuery, smlibquery)` });
+      results.push({ name: 'exact solid', status: 'skip', detail: `${part.kernel} builds meshes only; machining output needs a B-rep kernel (build123d, CadQuery, smlibpy, FreeCAD)` });
     }
     for (const f of formats) {
       const can = part.caps.formats.includes(f);

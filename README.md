@@ -249,10 +249,16 @@ Kernels are swappable, like models:
 | Kernel | Language | Exact solids | Exports | Install |
 | --- | --- | --- | --- | --- |
 | `build123d` | Python | yes | STEP, STL | `pip install build123d` |
+| `smlibpy` | Python (build123d-style, on NVIDIA SMLib) | yes | STEP, STL | `pip install smlibpy` (Linux, macOS, Windows) |
 | `smlibquery` | Python (CadQuery-style, on NVIDIA SMLib) | yes | STL | from [caddy](https://github.com/ghanemja/caddy) (`pip install smlibquery` once it is on PyPI); Python 3.12, Linux and Windows |
 | `cadquery` | Python | yes | STEP, STL, 3MF | `pip install cadquery` (in its own environment if build123d is installed) |
 | `freecad` | Python (Part workbench) | yes | STEP, STL, IGES | FreeCAD 1.0; uses FreeCAD's own Python |
 | `openscad` | OpenSCAD | no (mesh) | STL, 3MF | your package manager |
+
+Every kernel can also write **3MF**, the format slicers prefer: kernels that cannot write it natively get
+one made from their mesh. `/slice` writes the part as 3MF and opens it in your slicer (Bambu Studio,
+OrcaSlicer, PrusaSlicer, Cura or SuperSlicer, whichever is installed, or `cad.slicer` in settings); the
+live view has the same button.
 
 The Python kernels stay loaded between builds, so a rebuild takes milliseconds rather than the second
 or two it takes to load OpenCascade. Each kernel can have its own Python (`cad.kernels.<name>.python`),
@@ -290,6 +296,14 @@ Builds run as a separate program, so coco asks before running a Python script, a
 commands. OpenSCAD scripts cannot touch your files and run without asking. Build output goes to
 `.coco/cad/`.
 
+### From a photo
+
+Give a vision model a picture of the part (`@photo.jpg` in a session, `--image photo.jpg` with `-p`):
+a broken clip, a bracket, a sketch on paper. It describes the features it sees, uses a coin, ruler or
+card in the picture for scale or asks you for the one or two measurements that matter, writes the
+measured ones into the spec with tight tolerances, and compares its render with the photo before it
+is done.
+
 ### The live view
 
 `/view` (or `--view`) serves a page at `http://127.0.0.1:<port>/?t=<token>` and opens it. It shows
@@ -301,6 +315,19 @@ them: `width = 80  # [40:160]` or `hole = 5.5  # [3:0.5:12]`.
 The sliders rebuild only the script content that you approved the agent to run: if the file changes
 afterwards, they stop until the agent builds it again. The page answers only on 127.0.0.1, and only
 with the random token in its address.
+
+### opencad bench
+
+`opencad bench` scores a model at designing parts: six parts, from a spacer to a NEMA 17 motor plate
+that must also come out as STEP, each with a spec. For each one the agent gets a fresh folder and the
+spec, designs and builds the part on its own, and then the bench checks the final build against the
+spec itself, so the model's own claims do not count. A requirement the kernel cannot meet, such as STEP
+from OpenSCAD, counts as not met. Every task has a reference solution in `bench/reference` that passes.
+
+```sh
+opencad bench --model claude-haiku-5-5 --kernel build123d --out haiku.json
+opencad bench --provider ollama --model qwen3-coder:30b --tasks plate,spacer
+```
 
 ## Tools
 
