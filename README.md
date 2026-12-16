@@ -1,6 +1,6 @@
 # coco
 
-A coding agent for your terminal that runs on **local models**. It reads and edits files, runs commands, searches your code and checks its own work, using a model served by Ollama, LM Studio, llama.cpp, vLLM or any OpenAI-compatible endpoint. Nothing leaves your machine unless you ask it to fetch a web page.
+A coding agent for your terminal. It reads and edits files, runs commands, searches your code and checks its own work, using Claude (Claude Haiku 5.5 by default), another hosted model (OpenAI, Gemini, xAI, Mistral, DeepSeek, Groq, OpenRouter and others), or a **local model** served by Ollama, LM Studio, llama.cpp, vLLM or any OpenAI-compatible endpoint. With a local model, nothing leaves your machine unless you ask it to fetch a web page; with a hosted model, your prompts and the files coco reads are sent to that provider.
 
 ```
 ✻ coco v0.1.0
@@ -22,7 +22,7 @@ A coding agent for your terminal that runs on **local models**. It reads and edi
   newline (src/parser.ts:88). All 42 tests pass now.
 ```
 
-It has no runtime dependencies: a clone and Node.js are all it needs.
+Its one runtime dependency is Anthropic's official SDK (`@anthropic-ai/sdk`), used to talk to Claude. Everything else, including the OpenAI-compatible and Ollama clients, is plain Node.js.
 
 ## Install
 
@@ -84,6 +84,34 @@ On Ollama this matters especially. Ollama chooses a default context from your GP
 For LM Studio and llama.cpp the context is fixed when the model is loaded; set it there (`--ctx-size 32768` for `llama-server`). coco reads the loaded size and plans around it.
 
 **Size.** Small models (under ~8B parameters) can handle single-step tasks but lose the thread on multi-step work. Use the largest model your hardware runs at a usable speed.
+
+## Claude and other hosted models
+
+When an Anthropic API key is available, coco uses **Claude Haiku 5.5** (`claude-haiku-5-5`) unless you name another model:
+
+```bash
+export ANTHROPIC_API_KEY=sk-ant-...
+coco                                   # Claude Haiku 5.5
+coco --model claude-sonnet-5-5         # another Claude model
+coco --model anthropic/claude-opus-5-5 # provider/model also works
+```
+
+The key can also go in settings (`providers.anthropic.apiKey`). Without an Anthropic key, coco looks for a running local server, then for any other hosted provider with a key set. Choose one explicitly with `--provider`:
+
+| Provider | `--provider` | Key read from |
+| --- | --- | --- |
+| Anthropic (Claude) | `anthropic` | `ANTHROPIC_API_KEY` |
+| OpenAI | `openai` | `OPENAI_API_KEY` |
+| Google Gemini | `gemini` | `GEMINI_API_KEY` |
+| xAI | `xai` | `XAI_API_KEY` |
+| Mistral | `mistral` | `MISTRAL_API_KEY` |
+| DeepSeek | `deepseek` | `DEEPSEEK_API_KEY` |
+| Groq | `groq` | `GROQ_API_KEY` |
+| OpenRouter | `openrouter` | `OPENROUTER_API_KEY` |
+| Together | `together` | `TOGETHER_API_KEY` |
+| Fireworks | `fireworks` | `FIREWORKS_API_KEY` |
+
+Claude is reached through the Anthropic Messages API: native tool calling, image input, prompt caching and adaptive thinking, with the reasoning summaries shown as coco works. `thinking` in settings takes an effort level (`low`, `medium`, `high`, `xhigh`, `max`). For Claude Haiku 5.5, coco plans around a 100k-token context (the size up to which its lower price applies) and compacts before that; for other Claude models, 200k. Set `contextWindow` to change it. The other hosted providers use their OpenAI-compatible endpoints.
 
 ## Model servers
 

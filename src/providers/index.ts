@@ -1,6 +1,7 @@
 import type { ProviderConfig, Settings } from '../config/settings.ts';
 import { DEFAULTS } from '../config/settings.ts';
 import type { ToolCall } from '../types.ts';
+import { ANTHROPIC_BASE_URL, AnthropicProvider, DEFAULT_ANTHROPIC_MODEL } from './anthropic.ts';
 import { OllamaProvider, normalizeOllamaHost } from './ollama.ts';
 import { OpenAIProvider } from './openai.ts';
 import { TextStreamParser, toTextProtocol } from './textTools.ts';
@@ -22,8 +23,26 @@ export const PRESETS: Record<string, ProviderConfig> = {
   tabby: { type: 'openai', baseUrl: 'http://127.0.0.1:5000/v1' },
   // Not probed automatically; selected by name or by --base-url.
   'ollama-openai': { type: 'openai', baseUrl: 'http://127.0.0.1:11434/v1' },
-  openai: { type: 'openai', baseUrl: 'https://api.openai.com/v1' },
+  // Hosted services. Each reads its key from apiKeyEnv unless settings give one.
+  anthropic: { type: 'anthropic', baseUrl: ANTHROPIC_BASE_URL, apiKeyEnv: 'ANTHROPIC_API_KEY', defaultModel: DEFAULT_ANTHROPIC_MODEL, hosted: true },
+  openai: { type: 'openai', baseUrl: 'https://api.openai.com/v1', apiKeyEnv: 'OPENAI_API_KEY', hosted: true },
+  gemini: { type: 'openai', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', apiKeyEnv: 'GEMINI_API_KEY', hosted: true },
+  xai: { type: 'openai', baseUrl: 'https://api.x.ai/v1', apiKeyEnv: 'XAI_API_KEY', hosted: true },
+  mistral: { type: 'openai', baseUrl: 'https://api.mistral.ai/v1', apiKeyEnv: 'MISTRAL_API_KEY', hosted: true },
+  deepseek: { type: 'openai', baseUrl: 'https://api.deepseek.com/v1', apiKeyEnv: 'DEEPSEEK_API_KEY', hosted: true },
+  groq: { type: 'openai', baseUrl: 'https://api.groq.com/openai/v1', apiKeyEnv: 'GROQ_API_KEY', hosted: true },
+  openrouter: { type: 'openai', baseUrl: 'https://openrouter.ai/api/v1', apiKeyEnv: 'OPENROUTER_API_KEY', hosted: true },
+  together: { type: 'openai', baseUrl: 'https://api.together.xyz/v1', apiKeyEnv: 'TOGETHER_API_KEY', hosted: true },
+  fireworks: { type: 'openai', baseUrl: 'https://api.fireworks.ai/inference/v1', apiKeyEnv: 'FIREWORKS_API_KEY', hosted: true },
 };
+
+/** Hosted providers in the order they are preferred when several have a key. Claude first. */
+export const HOSTED_ORDER = ['anthropic', 'openai', 'gemini', 'xai', 'mistral', 'deepseek', 'groq', 'openrouter', 'together', 'fireworks'];
+
+/** The API key for a provider: from its config, else from its environment variable. */
+export function providerApiKey(config: ProviderConfig): string | undefined {
+  return config.apiKey ?? (config.apiKeyEnv ? process.env[config.apiKeyEnv] || undefined : undefined);
+}
 
 const PROBE_ORDER = ['ollama', 'lmstudio', 'llamacpp', 'vllm', 'jan', 'koboldcpp', 'tabby'];
 
@@ -46,7 +65,8 @@ export function providerConfigs(settings: Settings): Record<string, ProviderConf
 
 export function createProvider(name: string, config: ProviderConfig): Provider {
   if (config.type === 'ollama') return new OllamaProvider({ name, ...config });
-  return new OpenAIProvider({ name, ...config });
+  if (config.type === 'anthropic') return new AnthropicProvider({ name, baseUrl: config.baseUrl, apiKey: providerApiKey(config), headers: config.headers });
+  return new OpenAIProvider({ name, ...config, apiKey: providerApiKey(config) });
 }
 
 export interface DetectedServer {
@@ -72,7 +92,7 @@ async function probe(name: string, config: ProviderConfig, timeoutMs: number): P
 /** Find local model servers that are running right now. */
 export async function detectServers(settings: Settings, timeoutMs = 700): Promise<DetectedServer[]> {
   const configs = providerConfigs(settings);
-  const names = [...PROBE_ORDER, ...Object.keys(settings.providers ?? {}).filter((n) => !PROBE_ORDER.includes(n))];
+  const names = [...PROBE_ORDER, ...Object.keys(settings.providers ?? {}).filter((n) => !PROBE_ORDER.includes(n) && !configs[n]?.hosted && configs[n]?.type !== 'anthropic')];
   const results = await Promise.all(names.map((n) => (configs[n] ? probe(n, configs[n]!, timeoutMs) : null)));
   return results.filter((r): r is DetectedServer => r !== null);
 }
@@ -98,7 +118,13 @@ export interface ResolvedProvider {
 }
 
 export const NO_SERVER_HELP = [
-  'No local model server found.',
+  'No model available: no API key for a hosted provider and no local model server.',
+  '',
+  'To use Claude (the default, Claude Haiku 5.5):',
+  '  export ANTHROPIC_API_KEY=...      (or put it in settings under providers.anthropic.apiKey)',
+  '',
+  'Other hosted providers read OPENAI_API_KEY, GEMINI_API_KEY, XAI_API_KEY, MISTRAL_API_KEY,',
+  'DEEPSEEK_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, TOGETHER_API_KEY or FIREWORKS_API_KEY.',
   '',
   'Start one of these, then run coco again:',
   '  Ollama      ollama serve            (then: ollama pull qwen3-coder)',
@@ -113,9 +139,20 @@ function buildProvider(name: string, base: ProviderConfig, settings: Settings): 
   const config: ProviderConfig = {
     ...base,
     baseUrl: settings.baseUrl ?? base.baseUrl,
-    apiKey: settings.apiKey ?? base.apiKey ?? (name === 'openai' ? process.env.OPENAI_API_KEY : undefined),
+    apiKey: settings.apiKey ?? providerApiKey(base),
   };
   return createProvider(name, config);
+}
+
+/** The first hosted provider with a key available, Claude first. */
+export function hostedWithKey(settings: Settings): { name: string; config: ProviderConfig } | undefined {
+  const configs = providerConfigs(settings);
+  const names = [...HOSTED_ORDER, ...Object.keys(settings.providers ?? {}).filter((n) => configs[n]?.hosted && !HOSTED_ORDER.includes(n))];
+  for (const name of names) {
+    const config = configs[name];
+    if (config?.hosted && providerApiKey(config)) return { name, config };
+  }
+  return undefined;
 }
 
 /**
@@ -161,8 +198,17 @@ export async function resolveProvider(settings: Settings): Promise<ResolvedProvi
     return { provider: buildProvider(shorthand.name, configs[shorthand.name]!, settings), model: shorthand.model };
   }
 
+  // Nothing named: Claude when an Anthropic key is available (the default), then a running
+  // local server, then any other hosted provider with a key.
+  const hosted = hostedWithKey(settings);
+  if (hosted?.name === 'anthropic' && (!model || /^claude-/.test(model))) {
+    return { provider: buildProvider(hosted.name, hosted.config, settings), model: model ?? hosted.config.defaultModel };
+  }
   detected = await detectServers(settings);
-  if (detected.length === 0) throw new ProviderError('connection', NO_SERVER_HELP);
+  if (detected.length === 0) {
+    if (hosted) return { provider: buildProvider(hosted.name, hosted.config, settings), model: model ?? hosted.config.defaultModel, detected };
+    throw new ProviderError('connection', NO_SERVER_HELP);
+  }
   // Prefer a server that actually has the requested model.
   const withModel = model ? detected.find((d) => d.models.some((m) => m.id === model || m.id === `${model}:latest`)) : undefined;
   const chosen = withModel ?? detected.find((d) => d.models.length > 0) ?? detected[0]!;
@@ -192,6 +238,11 @@ export async function profileModel(provider: Provider, model: string, settings: 
       notes.push(`contextWindow ${contextWindow} exceeds the model's maximum (${info.contextLength}); using ${info.contextLength}.`);
       contextWindow = info.contextLength;
     }
+  } else if (provider.type === 'anthropic') {
+    // Claude models take up to 1M tokens, but cost grows with every token resent. Plan around
+    // 200k (Haiku 5.5: 100k, the size up to which its lower price applies) unless settings say otherwise.
+    const cap = /haiku-5-5/.test(model) ? 100_000 : 200_000;
+    contextWindow = Math.min(info?.contextLength ?? cap, cap);
   } else if (provider.type === 'ollama') {
     // We set num_ctx on every request, so this is what the model actually gets.
     contextWindow = Math.min(info?.contextLength ?? DEFAULTS.contextWindow, DEFAULTS.contextWindow);
@@ -213,7 +264,8 @@ export async function profileModel(provider: Provider, model: string, settings: 
     );
   }
 
-  const maxOutputTokens = settings.maxOutputTokens ?? Math.max(1024, Math.min(8192, Math.floor(contextWindow / 4)));
+  const maxOutputTokens =
+    settings.maxOutputTokens ?? (provider.type === 'anthropic' ? 32_000 : Math.max(1024, Math.min(8192, Math.floor(contextWindow / 4))));
 
   let toolMode: 'native' | 'prompt' = 'native';
   if (settings.toolMode === 'prompt') toolMode = 'prompt';
@@ -361,7 +413,7 @@ export class ModelClient {
             calls++;
             emitted = true;
             yield event;
-          } else if (event.type === 'usage') {
+          } else if (event.type === 'usage' || event.type === 'raw') {
             tail.push(event);
           } else {
             emitted = true;

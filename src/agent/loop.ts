@@ -390,6 +390,7 @@ export class Agent {
       let thinking = '';
       const calls: ToolCall[] = [];
       let usage: Usage | undefined;
+      let raw: AssistantMessage['raw'];
       let stopReason: AssistantMessage['stopReason'] = 'stop';
       const started = Date.now();
       let firstTokenAt = 0;
@@ -410,6 +411,8 @@ export class Agent {
             calls.push(ev.call);
           } else if (ev.type === 'usage') {
             usage = ev.usage;
+          } else if (ev.type === 'raw') {
+            raw = ev.raw;
           } else if (ev.type === 'progress') {
             firstTokenAt ||= Date.now();
             yield { type: 'progress', chars: ev.chars };
@@ -505,6 +508,7 @@ export class Agent {
       const assistant: AssistantMessage = { role: 'assistant', content: text, usage, model: client.model, stopReason };
       if (thinking) assistant.thinking = thinking;
       if (calls.length) assistant.toolCalls = calls;
+      if (raw) assistant.raw = raw;
 
       const recordUsage = () => {
         if (usage!.inputTokens > 0) {

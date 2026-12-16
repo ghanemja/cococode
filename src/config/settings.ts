@@ -4,10 +4,19 @@ import type { PermissionMode } from '../types.ts';
 import { PROJECT_DIR, configDir, readJsonFile, writeJsonFile } from './paths.ts';
 
 export interface ProviderConfig {
-  /** Wire protocol. `ollama` is the native Ollama API, `openai` is any /v1/chat/completions server. */
-  type: 'ollama' | 'openai';
+  /**
+   * Wire protocol. `ollama` is the native Ollama API, `openai` is any /v1/chat/completions server,
+   * `anthropic` is Claude through the Anthropic Messages API.
+   */
+  type: 'ollama' | 'openai' | 'anthropic';
   baseUrl: string;
   apiKey?: string;
+  /** Environment variable the API key is read from when apiKey is not set, e.g. OPENAI_API_KEY. */
+  apiKeyEnv?: string;
+  /** Model used when this provider is chosen and no model is named. */
+  defaultModel?: string;
+  /** A hosted service rather than a server on this machine. Hosted providers are never probed. */
+  hosted?: boolean;
   headers?: Record<string, string>;
 }
 

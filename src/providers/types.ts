@@ -23,6 +23,8 @@ export type StreamEvent =
   | { type: 'usage'; usage: Usage }
   /** Output is arriving that is not shown yet (tool-call arguments). Keeps stall detection and progress honest. */
   | { type: 'progress'; chars: number }
+  /** Provider-specific content of the whole reply, kept on the message so it can be sent back unchanged (Anthropic thinking signatures). */
+  | { type: 'raw'; raw: { provider: string; blocks: unknown[] } }
   | { type: 'done'; stopReason: StopReason };
 
 export interface ModelInfo {
@@ -67,7 +69,7 @@ export class ProviderError extends Error {
 export interface Provider {
   /** Preset or config name, e.g. "ollama", "lmstudio". */
   readonly name: string;
-  readonly type: 'ollama' | 'openai';
+  readonly type: 'ollama' | 'openai' | 'anthropic';
   readonly baseUrl: string;
   chat(req: ChatRequest): AsyncGenerator<StreamEvent>;
   listModels(signal?: AbortSignal): Promise<ModelInfo[]>;

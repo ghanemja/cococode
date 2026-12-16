@@ -52,6 +52,8 @@ export interface AssistantMessage {
   usage?: Usage;
   model?: string;
   stopReason?: StopReason;
+  /** The reply exactly as the provider returned it, for providers that need it sent back unchanged. */
+  raw?: { provider: string; blocks: unknown[] };
 }
 
 export interface ToolResultMessage {
