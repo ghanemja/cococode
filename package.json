@@ -12,6 +12,7 @@
     "dist",
     "drivers",
     "bench",
+    "skills",
     "README.md"
   ],
   "engines": {

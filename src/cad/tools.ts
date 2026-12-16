@@ -14,6 +14,7 @@ import { meshFromStl, meshProperties, mergeMeshes, overhangs, section, wallThick
 import { renderPreview, type ViewName } from './render.ts';
 import { formatChecks, parseSpec, runChecks } from './spec.ts';
 import { threeMf } from './threemf.ts';
+import { meshAnalyzeTool } from './scantool.ts';
 
 const fmt = (n: number | undefined, digits = 2): string =>
   n === undefined || !Number.isFinite(n) ? '?' : Number.isInteger(n) ? String(n) : n.toFixed(digits).replace(/\.?0+$/, '');
@@ -609,5 +610,5 @@ export function cadExportTool(state: CadState): Tool<CadExportInput> {
 }
 
 export function cadTools(state: CadState): Tool[] {
-  return [cadRunTool(state), cadRenderTool(state), cadInspectTool(state), cadCheckTool(state), cadExportTool(state)];
+  return [cadRunTool(state), cadRenderTool(state), cadInspectTool(state), cadCheckTool(state), cadExportTool(state), meshAnalyzeTool(state)];
 }

@@ -624,9 +624,11 @@ export interface SkillDefinition {
   source: ExtensionSource;
 }
 
-export function loadSkills(projectRoot: string, claudeCompat: boolean): SkillDefinition[] {
+export function loadSkills(projectRoot: string, claudeCompat: boolean, builtinDirs: string[] = []): SkillDefinition[] {
   const skills = new Map<string, SkillDefinition>();
-  for (const { dir, source } of sourceDirs(projectRoot, claudeCompat, 'skills')) {
+  // Project and user skills come first, so one of theirs replaces a built-in skill of the same name.
+  const dirs: SourceDir[] = [...sourceDirs(projectRoot, claudeCompat, 'skills'), ...builtinDirs.map((dir) => ({ dir, source: 'builtin' as const }))];
+  for (const { dir, source } of dirs) {
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });

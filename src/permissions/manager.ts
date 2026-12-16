@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { PROJECT_DIR, configDir, displayPath, expandHome, readJsonFile, toolResultsDir } from '../config/paths.ts';
+import { PROJECT_DIR, builtinSkillsDir, configDir, displayPath, expandHome, readJsonFile, toolResultsDir } from '../config/paths.ts';
 import type { PermissionSettings, Settings, SettingsScope } from '../config/settings.ts';
 import { settingsPath, updateSettingsFile } from '../config/settings.ts';
 import type { SessionState } from '../session/state.ts';
@@ -271,6 +271,8 @@ export class PermissionManager {
         // Output this session saved because it was too large for the context.
         if (isInside(realpathSafe(req.target), realpathSafe(toolResultsDir(this.session.id)))) return { behavior: 'allow' };
         if (this.autoMemory && isAutoMemoryPath(this.session.projectRoot, req.target)) return { behavior: 'allow' };
+        // The reference files of the skills that ship with the package.
+        if (isInside(realpathSafe(req.target), realpathSafe(builtinSkillsDir()))) return { behavior: 'allow' };
         return this.askOutcome(req);
       case 'edit':
         if (isProtected) return this.askOutcome(req, 'This file controls how coco, git or your shell behaves.');

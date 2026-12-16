@@ -291,6 +291,10 @@ The CAD tools:
 - **CadCheck** checks the part against a spec file: size, volume, holes, bed fit, minimum wall and
   overhang for printing, and exact solids and STEP output for machining.
 - **CadExport** writes STL, 3MF or STEP where you want them.
+- **MeshAnalyze** measures any mesh or scan (STL, OBJ, PLY, XYZ point clouds). It finds the flat
+  faces, cylinders and spheres the part is made of, thicknesses between opposite faces, hole
+  patterns and the standard size each hole matches, in a frame where the part rests on z = 0.
+  It also cuts sections, and compares a rebuilt model with the original after aligning the two.
 
 Builds run as a separate program, so coco asks before running a Python script, as it does for shell
 commands. OpenSCAD scripts cannot touch your files and run without asking. Build output goes to
@@ -303,6 +307,37 @@ a broken clip, a bracket, a sketch on paper. It describes the features it sees, 
 card in the picture for scale or asks you for the one or two measurements that matter, writes the
 measured ones into the spec with tight tolerances, and compares its render with the photo before it
 is done.
+
+### From a mesh or a scan
+
+Hand it an STL you downloaded, or a scan from a phone or a structured-light scanner, and ask for an
+editable model. It doesn't wrap the triangles in a STEP file. It measures the mesh with
+`MeshAnalyze` and writes down the design intent, for example: "8 mm plate, ⌀18 boss, 4 × M3
+clearance on 46 × 26". It then rebuilds that as a parametric script and checks the rebuild against
+the original surface. You get a deviation figure (95% of the surface within 0.05 mm, say) and the
+places that still differ.
+
+### Built-in CAD skills
+
+CAD mode loads skills that hold the workflows and the standard sizes a designer would otherwise look
+up:
+
+| Skill | What it covers |
+| --- | --- |
+| `mesh-to-cad` | Reverse engineering a mesh or scan into features, snapping measurements to design values, proving the rebuild |
+| `reconstruct-from-images` | Photos, sketches and drawings: scale references, projection methods, measured and estimated dimensions |
+| `parametric-design` | Parameters and ranges, derived values, feature order, robust references, part families |
+| `design-for-3d-printing` | FDM, SLA and SLS rules: orientation, walls, overhangs, bridges, holes, clearances |
+| `design-for-machining` | CNC rules, setups and datums, ISO 2768 general tolerances, the STEP hand-off |
+| `fits-and-fasteners` | ISO 273 clearance holes, tap drills, screws, nuts, heat-set inserts, bearings, ISO 286 fits |
+| `sheet-metal` | Bend radius, K-factor and flat pattern, flange length, reliefs, hole spacing |
+| `mechanisms` | Snap fits, living hinges, print-in-place joints, gears, pins and slides |
+
+They are original summaries written from engineering references, published papers and
+manufacturer design guides, listed in [skills/REFERENCES.md](skills/REFERENCES.md). The tables were
+checked against those sources. A skill of the same name in `.coco/skills/` replaces the built-in one,
+so you can put your own shop's rules there (your printer's hole allowance, your fabricator's
+K-factor).
 
 ### The live view
 

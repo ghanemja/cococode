@@ -14,7 +14,7 @@ import { LiveViewer } from '../cad/viewer.ts';
 import type { Kernel } from '../cad/kernel.ts';
 import type { AgentDefinition, CustomCommand, OutputStyle, SkillDefinition } from '../config/extensions.ts';
 import { expandSkill, findAgent, loadAgents, loadCommands, loadOutputStyles, loadSkills, modelVisibleSkills, skillListing, userInvocableSkills, BUILTIN_AGENTS, BUILTIN_STYLES } from '../config/extensions.ts';
-import { configDir, displayPath, expandHome, readJsonFile, writeJsonFile } from '../config/paths.ts';
+import { builtinSkillsDir, configDir, displayPath, expandHome, readJsonFile, writeJsonFile } from '../config/paths.ts';
 import type { LoadedSettings, Settings } from '../config/settings.ts';
 import { DEFAULTS, loadSettings, mergeSettings, updateSettingsFile } from '../config/settings.ts';
 import { HookRunner } from '../hooks/hooks.ts';
@@ -225,7 +225,7 @@ export class Controller implements RuntimeHandle {
       // Nothing user- or project-defined: only what ships with coco.
       this.commands = [];
       this.agentDefs = [...(this.opts.extraAgents ?? []), ...BUILTIN_AGENTS];
-      this.skillDefs = [];
+      this.skillDefs = this.cad ? loadSkills(root, this.claudeCompat, [builtinSkillsDir()]).filter((sk) => sk.source === 'builtin') : [];
       this.styles = BUILTIN_STYLES;
       this.memory = [];
       this.memoryText = '';
@@ -234,7 +234,7 @@ export class Controller implements RuntimeHandle {
     this.commands = loadCommands(root, this.claudeCompat);
     // Agents given on the command line win over files of the same name.
     this.agentDefs = loadAgents(root, this.claudeCompat, this.opts.extraAgents ?? []);
-    this.skillDefs = loadSkills(root, this.claudeCompat);
+    this.skillDefs = loadSkills(root, this.claudeCompat, this.cad ? [builtinSkillsDir()] : []);
     this.styles = loadOutputStyles(root, this.claudeCompat);
     this.memory = loadMemory(root, this.claudeCompat, this.memoryExcludes());
     this.deliveredInstructions = loadedPaths(this.memory);

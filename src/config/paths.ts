@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -127,4 +128,12 @@ export function writeJsonFile(file: string, value: unknown): void {
     fs.rmSync(tmp, { force: true });
     throw err;
   }
+}
+
+/**
+ * The skills that ship with the package (CAD knowledge: mesh to CAD, reconstruction,
+ * design for printing and machining, ...). Loaded in CAD mode.
+ */
+export function builtinSkillsDir(): string {
+  return fileURLToPath(new URL('../../skills/', import.meta.url));
 }
