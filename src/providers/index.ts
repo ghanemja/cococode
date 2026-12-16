@@ -1,5 +1,6 @@
 import type { ProviderConfig, Settings } from '../config/settings.ts';
 import { DEFAULTS } from '../config/settings.ts';
+import { storedKey } from '../config/credentials.ts';
 import type { ToolCall } from '../types.ts';
 import { ANTHROPIC_BASE_URL, AnthropicProvider, DEFAULT_ANTHROPIC_MODEL } from './anthropic.ts';
 import { OllamaProvider, normalizeOllamaHost } from './ollama.ts';
@@ -39,9 +40,48 @@ export const PRESETS: Record<string, ProviderConfig> = {
 /** Hosted providers in the order they are preferred when several have a key. Claude first. */
 export const HOSTED_ORDER = ['anthropic', 'openai', 'gemini', 'xai', 'mistral', 'deepseek', 'groq', 'openrouter', 'together', 'fireworks'];
 
-/** The API key for a provider: from its config, else from its environment variable. */
+/** The API key for a provider: from its config, else its environment variable, else one saved with `coco login`. */
 export function providerApiKey(config: ProviderConfig): string | undefined {
-  return config.apiKey ?? (config.apiKeyEnv ? process.env[config.apiKeyEnv] || undefined : undefined);
+  if (config.apiKey) return config.apiKey;
+  if (!config.apiKeyEnv) return undefined;
+  return process.env[config.apiKeyEnv] || storedKey(config.apiKeyEnv);
+}
+
+/** Where a provider's key comes from, for display. */
+export function keySource(config: ProviderConfig): 'settings' | 'environment' | 'saved' | undefined {
+  if (config.apiKey) return 'settings';
+  if (!config.apiKeyEnv) return undefined;
+  if (process.env[config.apiKeyEnv]) return 'environment';
+  return storedKey(config.apiKeyEnv) ? 'saved' : undefined;
+}
+
+/** Display names for the hosted providers. */
+export const PROVIDER_LABELS: Record<string, string> = {
+  anthropic: 'Anthropic (Claude)',
+  openai: 'OpenAI',
+  gemini: 'Google Gemini',
+  xai: 'xAI (Grok)',
+  mistral: 'Mistral',
+  deepseek: 'DeepSeek',
+  groq: 'Groq',
+  openrouter: 'OpenRouter',
+  together: 'Together AI',
+  fireworks: 'Fireworks AI',
+};
+
+/** Every hosted provider, Claude first, with whether it has a key. */
+export function hostedProviders(settings: Settings): { name: string; label: string; config: ProviderConfig; source?: 'settings' | 'environment' | 'saved' }[] {
+  const configs = providerConfigs(settings);
+  const names = [...HOSTED_ORDER, ...Object.keys(settings.providers ?? {}).filter((n) => configs[n]?.hosted && !HOSTED_ORDER.includes(n))];
+  return names.filter((n) => configs[n]?.hosted).map((name) => ({ name, label: PROVIDER_LABELS[name] ?? name, config: configs[name]!, source: keySource(configs[name]!) }));
+}
+
+/**
+ * Hosted model lists include embedding, speech, image and moderation models that cannot chat;
+ * the model picker leaves them out.
+ */
+export function isChatModel(id: string): boolean {
+  return !/(embed|whisper|tts|dall-e|image|audio|realtime|transcribe|moderation|search|similarity|davinci|babbage|guard|rerank|ocr|computer-use|sora|veo|imagen|lyria)/i.test(id);
 }
 
 const PROBE_ORDER = ['ollama', 'lmstudio', 'llamacpp', 'vllm', 'jan', 'koboldcpp', 'tabby'];
@@ -121,10 +161,10 @@ export const NO_SERVER_HELP = [
   'No model available: no API key for a hosted provider and no local model server.',
   '',
   'To use Claude (the default, Claude Haiku 5.5):',
-  '  export ANTHROPIC_API_KEY=...      (or put it in settings under providers.anthropic.apiKey)',
+  '  coco login anthropic              (or export ANTHROPIC_API_KEY=...)',
   '',
-  'Other hosted providers read OPENAI_API_KEY, GEMINI_API_KEY, XAI_API_KEY, MISTRAL_API_KEY,',
-  'DEEPSEEK_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, TOGETHER_API_KEY or FIREWORKS_API_KEY.',
+  'Other hosted providers: coco login openai, gemini, xai, mistral, deepseek, groq, openrouter,',
+  'together or fireworks (or set OPENAI_API_KEY, GEMINI_API_KEY, ... in the environment).',
   '',
   'Start one of these, then run coco again:',
   '  Ollama      ollama serve            (then: ollama pull qwen3-coder)',

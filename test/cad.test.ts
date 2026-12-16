@@ -475,3 +475,15 @@ describe('FreeCAD kernel', { skip: !hasFreeCad && 'set COCO_TEST_FREECAD_PYTHON 
     }
   });
 });
+
+describe('coco doctor --cad', () => {
+  test('lists the kernels even when no model is set up', async () => {
+    const dir = tempProject();
+    writeFiles(dir, { '.coco/settings.json': JSON.stringify({ cad: { python: path.join(dir, 'no-python') } }) });
+    const res = await coco(dir, ['doctor', '--cad']);
+    assert.match(res.stdout, /CAD kernels/);
+    assert.match(res.stdout, /build123d: .*was not found|build123d: /);
+    assert.match(res.stdout, /to add it: pip install build123d/);
+    if (HAS_OPENSCAD) assert.match(res.stdout, /✓ OpenSCAD/);
+  });
+});

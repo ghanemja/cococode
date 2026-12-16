@@ -24,7 +24,7 @@ import { autoMemoryPrompt, loadAutoMemory } from '../memory/autoMemory.ts';
 import { loadMemory, loadedPaths, onDemandInstructions, renderMemory, renderOnDemand } from '../memory/memory.ts';
 import { PermissionManager } from '../permissions/manager.ts';
 import type { DetectedServer, ModelInfo, Provider } from '../providers/index.ts';
-import { ModelClient, ProviderError, createProvider, detectServers, profileModel, providerConfigs, rankModels, resolveProvider } from '../providers/index.ts';
+import { ModelClient, ProviderError, createProvider, detectServers, hostedProviders, isChatModel, profileModel, providerConfigs, rankModels, resolveProvider } from '../providers/index.ts';
 import { SessionState } from '../session/state.ts';
 import type { SessionSummary } from '../session/store.ts';
 import { Transcript, cleanupOldSessions, loadSession } from '../session/store.ts';
@@ -401,12 +401,27 @@ export class Controller implements RuntimeHandle {
     });
   }
 
-  /** Every model on every reachable local server, for the /model picker. */
+  /**
+   * Every model the picker can offer: those on running local servers, then those of each hosted
+   * provider that has a key (Claude first). A provider that does not answer in time is left out.
+   */
   async allModels(): Promise<{ provider: string; model: ModelInfo }[]> {
-    const servers = await detectServers(this.settings, 1000);
+    const [servers, hosted] = await Promise.all([
+      detectServers(this.settings, 1000),
+      Promise.all(
+        hostedProviders(this.settings)
+          .filter((h) => h.source)
+          .map(async (h) => {
+            const provider = h.name === this.provider.name ? this.provider : createProvider(h.name, h.config);
+            const models = await Promise.race([provider.listModels().catch(() => [] as ModelInfo[]), new Promise<ModelInfo[]>((r) => setTimeout(() => r([]), 4000).unref())]);
+            return { name: h.name, models: models.filter((m) => isChatModel(m.id)) };
+          }),
+      ),
+    ]);
     const out: { provider: string; model: ModelInfo }[] = [];
     for (const server of servers) for (const model of rankModels(server.models)) out.push({ provider: server.name, model });
-    if (!servers.some((s) => s.name === this.provider.name)) {
+    for (const h of hosted) for (const model of h.models) out.push({ provider: h.name, model });
+    if (!out.some((m) => m.provider === this.provider.name)) {
       try {
         for (const model of rankModels(await this.provider.listModels())) out.push({ provider: this.provider.name, model });
       } catch {
@@ -513,6 +528,7 @@ export class Controller implements RuntimeHandle {
   /** CAD mode: find the installed kernels again (after installing one, or changing settings). */
   async refreshKernels(): Promise<Kernel[]> {
     if (!this.cad) return [];
+    this.cad.dispose();
     this.cad = Object.assign(new CadState(() => this.settings), { last: this.cad.last });
     const names = await this.cad.installed();
     const registry = this.cad.registry();
@@ -895,6 +911,7 @@ export class Controller implements RuntimeHandle {
 
   async shutdown(reason = 'exit'): Promise<void> {
     this.abort();
+    this.cad?.dispose();
     try {
       await Promise.race([this.runSessionHook('SessionEnd', { reason }), new Promise((r) => setTimeout(r, 5000))]);
     } catch {

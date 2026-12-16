@@ -21,6 +21,10 @@ import { PERMISSION_MODES, type PermissionMode } from '../types.ts';
 import { c, formatBytes, formatContext, formatCount, formatDuration, padEnd, plural } from '../ui/ansi.ts';
 import { contextBar, renderTodos } from '../ui/render.ts';
 import { APP_NAME, VERSION } from '../version.ts';
+import { detectKernels, KERNEL_ORDER } from '../cad/kernel.ts';
+import { findHosted, forgetKey, keyLines, saveCheckedKey } from './login.ts';
+import { hostedProviders } from '../providers/index.ts';
+import type { Settings } from '../config/settings.ts';
 
 export interface SelectOption<T> {
   label: string;
@@ -43,6 +47,8 @@ export interface CommandIO {
   toggleVerbose(): boolean;
   /** Put text in the prompt box (used by /rewind to restore the prompt). */
   setInput(text: string): void;
+  /** Ask for a secret such as an API key; typed text is shown as dots and never kept in history. */
+  secret?(question: string, placeholder?: string): Promise<string | undefined>;
 }
 
 export type CommandOutcome =
@@ -151,6 +157,39 @@ export function contextReport(ctl: Controller): string[] {
   ];
 }
 
+const KERNEL_INSTALL: Record<string, string> = {
+  build123d: 'pip install build123d',
+  cadquery: 'pip install cadquery (in its own environment if build123d is installed; then set cad.kernels.cadquery.python)',
+  smlibquery: 'install smlibquery (Python 3.12) and set cad.kernels.smlibquery.python if it has its own environment',
+  freecad: "install FreeCAD 1.0, then set cad.kernels.freecad.python to FreeCAD's own Python",
+  openscad: 'install OpenSCAD from openscad.org or your package manager',
+};
+
+/** CAD kernels: which are installed, which is used, and whether printing and STEP are both covered. */
+export async function kernelReport(settings: Settings): Promise<string[]> {
+  const ok = c.green('✓');
+  const warn = c.yellow('!');
+  const out: string[] = [heading('CAD kernels')];
+  const list = await detectKernels(settings);
+  const installed = list.filter((k) => k.status.available);
+  const active = settings.cad?.kernel ?? installed[0]?.kernel.name;
+  for (const { kernel, status } of list) {
+    const tag = kernel.name === active ? c.cyan(' (used by default)') : '';
+    const formats = kernel.caps.formats.filter((f) => ['stl', '3mf', 'step'].includes(f)).join(', ');
+    if (status.available) {
+      out.push(`  ${ok} ${kernel.label}${status.version ? ` ${status.version}` : ''}${tag} ${c.dim(`· ${kernel.caps.brep ? 'exact solids' : 'meshes'} · ${formats}${status.detail ? ` · ${status.detail}` : ''}`)}`);
+    } else {
+      const known = KERNEL_ORDER.includes(kernel.name);
+      const why = (status.detail ?? 'not available').split('\n')[0]!.slice(0, 160);
+      out.push(`  ${c.dim('·')} ${kernel.label}: ${c.dim(why)}${known && KERNEL_INSTALL[kernel.name] ? `\n    ${c.dim(`to add it: ${KERNEL_INSTALL[kernel.name]}`)}` : ''}`);
+    }
+  }
+  if (settings.cad?.kernel && !installed.some((k) => k.kernel.name === settings.cad!.kernel)) out.push(`  ${c.red('✗')} The kernel in settings, ${settings.cad.kernel}, is not available.`);
+  if (!installed.length) out.push(`  ${c.red('✗')} No CAD kernel is installed. The quickest start: pip install build123d`);
+  else if (!installed.some((k) => k.kernel.caps.formats.includes('step'))) out.push(`  ${warn} None of the installed kernels writes STEP, so parts for machining cannot be exported. Add build123d, CadQuery or FreeCAD.`);
+  return out;
+}
+
 export async function doctorReport(ctl: Controller): Promise<string[]> {
   const ok = c.green('✓');
   const bad = c.red('✗');
@@ -189,7 +228,32 @@ export async function doctorReport(ctl: Controller): Promise<string[]> {
 
   const others = ctl.detected.filter((d) => d.name !== ctl.provider.name);
   if (others.length) out.push(`  ${c.dim('·')} Other servers running: ${others.map((d) => `${d.name} (${plural(d.models.length, 'model')})`).join(', ')}`);
+  if (ctl.settings.mode === 'cad') out.push('', ...(await kernelReport(ctl.settings)));
   return out;
+}
+
+/** Pick a provider (unless named), ask for its key without echoing it, check it and save it. */
+async function loginFlow(ctl: Controller, io: CommandIO, named?: string): Promise<string | undefined> {
+  if (!io.secret) {
+    io.print(`Run "${APP_NAME} login${named ? ` ${named}` : ''}" in a terminal to add a key.`);
+    return undefined;
+  }
+  let name = named;
+  if (!name) {
+    name = await io.select({
+      question: 'Add a key for',
+      options: hostedProviders(ctl.settings).map((h) => ({ label: h.label, value: h.name, hint: h.source ? `has a key (${h.source})` : h.config.apiKeyEnv })),
+    });
+    if (!name) return undefined;
+  }
+  const h = findHosted(ctl.settings, name);
+  if (!h) {
+    io.print(c.red(`Unknown provider "${name}".`));
+    return undefined;
+  }
+  const key = await io.secret(`${h.label} API key`);
+  if (!key) return undefined;
+  return (await saveCheckedKey(ctl.settings, h.name, key, (line) => io.print(line))) ? h.name : undefined;
 }
 
 export const BUILTIN_COMMANDS: SlashCommand[] = [
@@ -323,22 +387,28 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
       let provider: string | undefined;
       if (!model) {
         const all = await ctl.allModels();
-        if (all.length === 0) {
-          io.print(c.yellow('No models found on any local server.'));
-          return;
-        }
-        const pick = await io.select({
-          question: 'Select a model',
+        const missing = hostedProviders(ctl.settings).filter((h) => !h.source);
+        type Pick = { provider: string; id: string } | { addKey: true };
+        const pick = await io.select<Pick>({
+          question: all.length ? 'Select a model' : 'No models yet: add an API key, or start a local server (Ollama, LM Studio)',
           filterable: all.length > 10,
-          options: all.map(({ provider: prov, model: m }) => ({
-            label: m.id,
-            value: { provider: prov, id: m.id },
-            hint: [prov, m.parameterSize, m.quantization, m.sizeBytes ? formatBytes(m.sizeBytes) : '', m.loaded ? 'loaded' : '', m.id === ctl.client.model && prov === ctl.provider.name ? 'current' : '']
-              .filter(Boolean)
-              .join(' · '),
-          })),
+          options: [
+            ...all.map(({ provider: prov, model: m }) => ({
+              label: m.id,
+              value: { provider: prov, id: m.id } as Pick,
+              hint: [prov, m.parameterSize, m.quantization, m.sizeBytes ? formatBytes(m.sizeBytes) : '', m.loaded ? 'loaded' : '', m.id === ctl.client.model && prov === ctl.provider.name ? 'current' : '']
+                .filter(Boolean)
+                .join(' · '),
+            })),
+            ...(missing.length && io.secret ? [{ label: '+ Add an API key…', value: { addKey: true } as Pick, hint: missing.map((h) => h.label.split(' ')[0]).join(', ') }] : []),
+          ],
         });
         if (!pick) return;
+        if ('addKey' in pick) {
+          const name = await loginFlow(ctl, io);
+          if (name) io.print(c.dim('Run /model again to choose one of its models.'));
+          return;
+        }
         model = pick.id;
         provider = pick.provider;
       }
@@ -352,6 +422,33 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
       const p = ctl.client.profile;
       io.print(`Model set to ${c.bold(ctl.client.model)} ${c.dim(`(${ctl.provider.name} · ${formatContext(p.contextWindow)} context · ${p.toolMode} tools)`)}`);
       for (const note of p.notes) io.print(c.yellow(`! ${note}`));
+    },
+  },
+  {
+    name: 'login',
+    description: 'Add an API key for Claude, OpenAI, Gemini or another hosted provider',
+    argumentHint: '[provider]',
+    async run(args, ctl, io) {
+      await loginFlow(ctl, io, args.trim() || undefined);
+    },
+  },
+  {
+    name: 'logout',
+    description: 'Remove a saved API key',
+    argumentHint: '<provider>',
+    run(args, ctl, io) {
+      if (!args.trim()) {
+        io.print('Name the provider, e.g. /logout openai');
+        return;
+      }
+      forgetKey(ctl.settings, args.trim(), (line) => io.print(line));
+    },
+  },
+  {
+    name: 'keys',
+    description: 'Show which providers have an API key',
+    run(_args, ctl, io) {
+      io.print([heading('API keys'), ...keyLines(ctl.settings)].join('\n'));
     },
   },
   {

@@ -14,6 +14,8 @@ export interface DialogOption<T> {
   hint?: string;
   /** A free-text entry: the user types into it and the text is returned. */
   input?: boolean;
+  /** Show typed text as dots (API keys). */
+  secret?: boolean;
   placeholder?: string;
 }
 
@@ -113,7 +115,7 @@ export class SelectDialog<T> implements Dialog {
     if (typing) {
       if (key.name === 'backspace') this.inputText = this.inputText.slice(0, -1);
       else if (key.name === 'char' && key.text) this.inputText += key.text;
-      else if (key.name === 'paste' && key.text) this.inputText += key.text.replace(/\s+/g, ' ');
+      else if (key.name === 'paste' && key.text) this.inputText += current?.option.secret ? key.text.replace(/\s+/g, '') : key.text.replace(/\s+/g, ' ');
       else if (key.ctrl && key.name === 'u') this.inputText = '';
       return false;
     }
@@ -175,13 +177,14 @@ export class SelectDialog<T> implements Dialog {
       const box = this.spec.multi && !option.input ? (this.checked.has(original) ? '[x] ' : '[ ] ') : '';
       let label = option.label;
       if (option.input) {
+        const typed = option.secret ? '•'.repeat(Math.min(this.inputText.length, 32)) : this.inputText;
         if (selected) {
-          const shownText = this.inputText || c.dim(option.placeholder ?? 'type here');
+          const shownText = typed || c.dim(option.placeholder ?? 'type here');
           label = `${option.label}: ${shownText}`;
           const prefixWidth = stringWidth(` ❯ ${number}${box}${option.label}: `);
-          cursor = { row: lines.length, col: Math.min(width - 1, prefixWidth + stringWidth(this.inputText)) };
-        } else if (this.inputText) {
-          label = `${option.label}: ${this.inputText}`;
+          cursor = { row: lines.length, col: Math.min(width - 1, prefixWidth + stringWidth(typed)) };
+        } else if (typed) {
+          label = `${option.label}: ${typed}`;
         }
       }
       const hint = option.hint ? c.dim(`  ${option.hint}`) : '';

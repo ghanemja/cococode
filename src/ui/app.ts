@@ -155,6 +155,14 @@ export class App implements CommandIO {
     return this.openSelect<T>({ ...spec, options: spec.options }).then((r) => r?.value);
   }
 
+  secret(question: string, placeholder?: string): Promise<string | undefined> {
+    return this.openSelect<string>({
+      question,
+      options: [{ label: 'Key', value: '', input: true, secret: true, placeholder: placeholder ?? 'paste it here' }],
+      footer: 'enter to save · esc to cancel',
+    }).then((r) => (r?.text ? r.text : undefined));
+  }
+
   private openSelect<T>(spec: {
     question?: string;
     header?: string[];

@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { doctorReport } from './commands/builtin.ts';
+import { doctorReport, kernelReport } from './commands/builtin.ts';
 import { Controller, type ControllerOptions } from './core/controller.ts';
 import { parseAgentsJson, type AgentDefinition } from './config/extensions.ts';
 import { displayPath } from './config/paths.ts';
@@ -77,6 +77,9 @@ Options:
   -h, --help                       Show this help
 
 Commands:
+  ${APP_NAME} login [provider]          Save an API key (Anthropic, OpenAI, Gemini, ...); checked before it is saved
+  ${APP_NAME} logout <provider>         Remove a saved key
+  ${APP_NAME} keys                      Show which providers have a key
   ${APP_NAME} models                    List models on running local servers
   ${APP_NAME} doctor [--probe]          Check the setup; --probe also tests the model with live tool calls
   ${APP_NAME} sessions                  List saved conversations for this directory
@@ -237,6 +240,76 @@ function settingsFromFlags(flags: ParsedArgs['flags']): Settings {
 }
 
 // ---------------------------------------------------------------- subcommands
+
+/** Read a secret: hidden typing on a terminal, else the first line of stdin (`echo $KEY | coco login openai`). */
+async function readSecret(prompt: string): Promise<string> {
+  const stdin = process.stdin;
+  if (!stdin.isTTY) {
+    let text = '';
+    for await (const chunk of stdin) text += chunk.toString();
+    return text.split('\n')[0]?.trim() ?? '';
+  }
+  process.stdout.write(prompt);
+  return new Promise((resolve) => {
+    let value = '';
+    stdin.setRawMode(true);
+    stdin.resume();
+    const done = (result: string) => {
+      stdin.setRawMode(false);
+      stdin.pause();
+      stdin.off('data', onData);
+      process.stdout.write('\n');
+      resolve(result);
+    };
+    const onData = (buf: Buffer) => {
+      for (const ch of buf.toString('utf8')) {
+        if (ch === '\r' || ch === '\n') return done(value);
+        if (ch === '\u0003') return done('');
+        if (ch === '\u007f' || ch === '\b') {
+          if (value) {
+            value = value.slice(0, -1);
+            process.stdout.write('\b \b');
+          }
+        } else if (ch >= ' ') {
+          value += ch;
+          if (value.length <= 40) process.stdout.write('•');
+        }
+      }
+    };
+    stdin.on('data', onData);
+  });
+}
+
+async function cmdLogin(providerArg?: string): Promise<number> {
+  const { saveCheckedKey, findHosted, keyLines } = await import('./commands/login.ts');
+  const { merged } = loadSettings({ projectRoot: process.cwd() });
+  let name = providerArg;
+  if (!name) {
+    process.stdout.write(`${c.bold('Providers')}\n${keyLines(merged).join('\n')}\n\n`);
+    if (!process.stdin.isTTY) return fail(`Name the provider: ${APP_NAME} login anthropic`);
+    process.stdout.write('Provider (e.g. anthropic, openai, gemini): ');
+    name = await new Promise<string>((resolve) => process.stdin.once('data', (d) => resolve(d.toString().trim())));
+    process.stdin.pause();
+  }
+  const h = findHosted(merged, name);
+  if (!h) return fail(`Unknown provider "${name}". Run "${APP_NAME} keys" for the list.`);
+  const key = await readSecret(`${h.label} API key: `);
+  const saved = await saveCheckedKey(merged, h.name, key, (line) => process.stdout.write(`${line}\n`));
+  return saved ? 0 : 1;
+}
+
+async function cmdLogout(providerArg?: string): Promise<number> {
+  if (!providerArg) return fail(`Name the provider: ${APP_NAME} logout openai`);
+  const { forgetKey } = await import('./commands/login.ts');
+  forgetKey(loadSettings({ projectRoot: process.cwd() }).merged, providerArg, (line) => process.stdout.write(`${line}\n`));
+  return 0;
+}
+
+async function cmdKeys(): Promise<number> {
+  const { keyLines } = await import('./commands/login.ts');
+  process.stdout.write(`${c.bold('API keys')}\n${keyLines(loadSettings({ projectRoot: process.cwd() }).merged).join('\n')}\n`);
+  return 0;
+}
 
 async function cmdModels(): Promise<number> {
   const { merged } = loadSettings({ projectRoot: process.cwd() });
@@ -420,6 +493,9 @@ export async function main(argv: string[]): Promise<number> {
   }
 
   const sub = positional[0];
+  if (sub === 'login') return cmdLogin(positional[1]);
+  if (sub === 'logout') return cmdLogout(positional[1]);
+  if (sub === 'keys') return cmdKeys();
   if (sub === 'models') return cmdModels();
   if (sub === 'sessions') return cmdSessions();
   if (sub === 'config') return cmdConfig({ flags, positional: positional.slice(1) });
@@ -543,6 +619,8 @@ export async function main(argv: string[]): Promise<number> {
       await ctl.connectMcp();
     } catch (err) {
       process.stdout.write(`${c.bold(`${APP_NAME} doctor`)}\n  ${c.red('✗')} ${(err as Error).message.split('\n').join('\n    ')}\n`);
+      // The kernels do not depend on the model: check them anyway.
+      if (ctl.settings.mode === 'cad') process.stdout.write(`\n${(await kernelReport(ctl.settings)).join('\n')}\n`);
       return 1;
     }
     process.stdout.write(`${(await doctorReport(ctl)).join('\n')}\n`);
