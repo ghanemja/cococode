@@ -18,6 +18,7 @@ import { meshAnalyzeTool } from './scantool.ts';
 import { partLookupTool } from './parts.ts';
 import { cadAssemblyTool } from './assemblytool.ts';
 import { cadStackupTool } from './stackuptool.ts';
+import { cadSimulateTool } from './simtool.ts';
 import type { Overlay } from './overlay.ts';
 
 const fmt = (n: number | undefined, digits = 2): string =>
@@ -635,5 +636,5 @@ export function cadExportTool(state: CadState): Tool<CadExportInput> {
 }
 
 export function cadTools(state: CadState): Tool[] {
-  return [cadRunTool(state), cadRenderTool(state), cadInspectTool(state), cadCheckTool(state), cadExportTool(state), meshAnalyzeTool(state), partLookupTool(), cadAssemblyTool(state), cadStackupTool()];
+  return [cadRunTool(state), cadRenderTool(state), cadInspectTool(state), cadCheckTool(state), cadExportTool(state), meshAnalyzeTool(state), partLookupTool(), cadSimulateTool(state), cadAssemblyTool(state), cadStackupTool()];
 }

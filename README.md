@@ -305,6 +305,12 @@ The CAD tools:
   "608 bearing" and the agent models the right hole. The tables come from
   [bd_warehouse](https://github.com/gumyr/bd_warehouse) (Apache-2.0, in `data/parts`).
 
+- **CadSimulate** runs a stress analysis on the part (finite elements on a voxel model, a few
+  seconds): say where it is held and where the load goes in words ("the x- face", "the four
+  holes"), pick a material, and it reports the safety factor, the weakest spot and how far the
+  part bends, with the stress painted on the part. Checked against beam theory: tip deflection
+  within 0.5%, stress within 3% (see [docs/fea-validation.md](docs/fea-validation.md)). Printed
+  parts are also checked for layer adhesion.
 - **CadAssembly** checks several parts together: where they collide and by how much (painted red
   in the live view), the gaps between them, how far a lid opens or a slide travels before it
   hits something, a bill of materials with mass per part, and the centre of gravity.
@@ -313,6 +319,8 @@ The CAD tools:
   general tolerances computed, not looked up.
 
 ![Deviation between a scan and a rebuild, painted on the part](docs/media/deviation-map.png)
+
+![Stress in a printed shelf bracket under a 75 N load: safety factor 0.54, it needs a deeper arm](docs/media/stress-map.png)
 
 Builds run as a separate program, so coco asks before running a Python script, as it does for shell
 commands. OpenSCAD scripts cannot touch your files and run without asking. Build output goes to

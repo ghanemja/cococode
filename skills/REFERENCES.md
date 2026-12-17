@@ -43,6 +43,14 @@ The skills are original summaries. No text is copied from the works below. Numbe
 - Covestro (formerly Bayer MaterialScience): snap-fit joints for plastics, design guide.
 - *The Fabricator* (S. Benson): articles on the K-factor.
 
+## Simulation (simulate-and-optimize)
+
+- R. G. Budynas, J. K. Nisbett: *Shigley's Mechanical Engineering Design* (beam theory, stress concentration, safety factors).
+- W. D. Pilkey: *Peterson's Stress Concentration Factors*.
+- E. L. Wilson, R. L. Taylor et al.: incompatible displacement modes for hexahedral elements (1973).
+- O. C. Zienkiewicz, R. L. Taylor: *The Finite Element Method*.
+- Validation results: docs/fea-validation.md.
+
 ## Assemblies and tolerances (assemblies, tolerance-stackup)
 
 - G. Boothroyd, P. Dewhurst, W. Knight: *Product Design for Manufacture and Assembly*.
