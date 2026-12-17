@@ -56,6 +56,14 @@ The skills are original summaries. No text is copied from the works below. Numbe
 - bd_warehouse 0.4.0 tables (github.com/gumyr/bd_warehouse), Apache-2.0, bundled unmodified in `data/parts` with LICENSE and NOTICE.
 - ISO 15 boundary dimensions for common deep groove ball bearings (in `src/cad/standards.ts`).
 
+## Everyday parts (everyday-parts)
+
+- Raspberry Pi Ltd: mechanical drawings for Raspberry Pi 3 B, 4 B, 5 and Zero (product briefs).
+- NEMA ICS 16: motion/position control motors (stepper frame sizes and mounting).
+- VESA Flat Display Mounting Interface standard (FDMI): hole patterns.
+- Fan dimensions: manufacturers' datasheets for 30–120 mm axial fans (common to Noctua, Sunon, Delta).
+- Loads and safety factors are design assumptions, not standards: the skill says to state them.
+
 ## Open documentation (licences)
 
 - build123d: Apache-2.0.

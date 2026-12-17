@@ -352,6 +352,7 @@ up:
 | `mechanisms` | Snap fits, living hinges, print-in-place joints, gears, pins and slides |
 | `assemblies` | Multi-part scripts, interference and motion checks, BOM with bought parts, mass, design for assembly |
 | `tolerance-stackup` | Dimension chains, worst case vs RSS vs Monte Carlo, which tolerance to tighten, ISO fits |
+| `everyday-parts` | Defaults for one-line requests: enclosures, Raspberry Pi and fan and NEMA mounts, brackets and their loads |
 
 They are original summaries written from engineering references, published papers and
 manufacturer design guides, listed in [skills/REFERENCES.md](skills/REFERENCES.md). The tables were
