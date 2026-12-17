@@ -311,6 +311,10 @@ The CAD tools:
   part bends, with the stress painted on the part. Checked against beam theory: tip deflection
   within 0.5%, stress within 3% (see [docs/fea-validation.md](docs/fea-validation.md)). Printed
   parts are also checked for layer adhesion.
+- **CadDrawing** makes the drawing a machine shop asks for: orthographic views with hidden lines,
+  a section, an isometric, dimensions from a datum, hole callouts (`4× Ø6.6 THRU / CBORE Ø11
+  DEEP 5.4`), ISO 2768 general tolerances and a title block, as SVG and PDF, plus DXF profiles for
+  laser and waterjet cutting.
 - **CadAssembly** checks several parts together: where they collide and by how much (painted red
   in the live view), the gaps between them, how far a lid opens or a slide travels before it
   hits something, a bill of materials with mass per part, and the centre of gravity.
@@ -319,6 +323,8 @@ The CAD tools:
   general tolerances computed, not looked up.
 
 ![Deviation between a scan and a rebuild, painted on the part](docs/media/deviation-map.png)
+
+![A drawing made by CadDrawing](docs/media/drawing-example.png)
 
 ![Stress in a printed shelf bracket under a 75 N load: safety factor 0.54, it needs a deeper arm](docs/media/stress-map.png)
 
@@ -359,6 +365,7 @@ up:
 | `sheet-metal` | Bend radius, K-factor and flat pattern, flange length, reliefs, hole spacing |
 | `mechanisms` | Snap fits, living hinges, print-in-place joints, gears, pins and slides |
 | `assemblies` | Multi-part scripts, interference and motion checks, BOM with bought parts, mass, design for assembly |
+| `technical-drawings` | What a shop needs on a drawing, views and sections, datums, hole and thread callouts, GD&T as notes |
 | `tolerance-stackup` | Dimension chains, worst case vs RSS vs Monte Carlo, which tolerance to tighten, ISO fits |
 | `everyday-parts` | Defaults for one-line requests: enclosures, Raspberry Pi and fan and NEMA mounts, brackets and their loads |
 
