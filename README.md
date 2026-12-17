@@ -385,6 +385,35 @@ opencad bench --model claude-haiku-5-5 --kernel build123d --out haiku.json
 opencad bench --provider ollama --model qwen3-coder:30b --tasks plate,spacer
 ```
 
+The bench also reports tokens per task: input, cache read, cache write, output and estimated cost
+(list prices in `src/agent/pricing.ts`).
+
+### Prompt caching and token savings
+
+Every request starts with the same bytes, so the provider's prompt cache can reuse that part. The
+system prompt is sent as two cached blocks. The first is stable and shared across sessions. The
+second holds the session's environment and memory. Subagents on the session model get the main
+conversation's exact tools and system prompt. Their role, task and tool limits go in their first
+message, and the tool limits are enforced when a tool is called. Compaction asks for the summary as
+one more turn of the conversation, so the conversation is read from cache instead of sent again.
+If that would not fit, compaction falls back to a trimmed transcript. Hand-offs use a compact
+structured format that keeps paths, numbers and commands exactly:
+
+- subagent reports: `STATUS/RESULT/FINDINGS/CHANGED/OPEN`
+- summaries: `GOAL/DECISIONS/FILES/ERRORS/STATE/NEXT`
+
+To compare with the old behaviour, run the bench with sharing on and then off:
+
+```sh
+opencad bench --model claude-haiku-5-5 --out shared.json
+COCO_PREFIX_SHARING=0 opencad bench --model claude-haiku-5-5 --out unshared.json
+```
+
+`COCO_COMPACT_HANDOFFS=0` brings back the prose hand-offs. Without an API key,
+`node --test test/cache-sharing.test.ts` replays a scripted session against a simulation of
+Anthropic prompt caching. In that simulation the cached share of prompt tokens rises from 52% to
+71%, and the estimated cost falls by 16%. This is a simulation, not a measurement on the live API.
+
 ## Tools
 
 | Tool | What it does |

@@ -185,7 +185,8 @@ describe('subagents', () => {
           ? { toolCalls: [{ name: 'Agent', arguments: { description: 'find needle', prompt: 'Find the needle.', subagent_type: 'explore' } }] }
           : { text: 'The needle is in hay.txt.' };
       },
-      { files: { 'hay.txt': 'needle here\n' } },
+      // The subagent's own prompt and tool list (no shared cached prefix): test/cache-sharing.test.ts covers the shared form.
+      { files: { 'hay.txt': 'needle here\n' }, overrides: { prefixSharing: false } },
     );
     const events = await collect(ctl.submit('where is the needle?'));
     assert.equal(ctl.agent.lastAssistantText(), 'The needle is in hay.txt.');

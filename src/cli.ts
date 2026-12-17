@@ -5,7 +5,7 @@ import { Controller, type ControllerOptions } from './core/controller.ts';
 import { parseAgentsJson, type AgentDefinition } from './config/extensions.ts';
 import { displayPath } from './config/paths.ts';
 import type { Settings, SettingsScope } from './config/settings.ts';
-import { getByPath, loadSettings, parseSettingValue, setByPath, settingsPath, updateSettingsFile } from './config/settings.ts';
+import { getByPath, loadSettings, parseSettingValue, prefixSharingEnabled, setByPath, settingsPath, updateSettingsFile } from './config/settings.ts';
 import type { McpScope, McpServerConfig } from './mcp/config.ts';
 import { addMcpServer, addMcpServerJson, loadMcpServers, mcpConfigPath, removeMcpServer } from './mcp/config.ts';
 import { NO_SERVER_HELP, ProviderError, detectServers, rankModels } from './providers/index.ts';
@@ -325,7 +325,8 @@ async function cmdBench(flags: ParsedArgs['flags']): Promise<number> {
   } catch (err) {
     return fail((err as Error).message);
   }
-  const label = [str(flags, 'model') ?? 'default model', str(flags, 'kernel')].filter(Boolean).join(' · ');
+  // COCO_PREFIX_SHARING=0 runs the agents without the shared cached prefix, for an A/B comparison.
+  const label = [str(flags, 'model') ?? 'default model', str(flags, 'kernel'), `prefix sharing ${prefixSharingEnabled() ? 'on' : 'off'}`].filter(Boolean).join(' · ');
   process.stdout.write(`${formatBench(results, label)}\n`);
   const out = str(flags, 'out');
   if (out) fs.writeFileSync(out, `${JSON.stringify({ label, version: VERSION, at: new Date().toISOString(), results }, null, 2)}\n`);

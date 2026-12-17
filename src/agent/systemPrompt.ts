@@ -86,6 +86,23 @@ const SUBAGENT_RULES = `# Rules
 - When a tool call fails, read the message and change your approach.
 - Your final message is returned to the caller as the result. Make it complete and self-contained.`;
 
+/**
+ * The compact hand-off a subagent ends with. Structured lines are cheaper for the caller to
+ * read (they land in its context and are re-sent on every later turn) and easier to act on.
+ */
+export const SUBAGENT_REPORT_FORMAT = `Your final message is returned to the caller as the result. End with this compact report and nothing else (no preamble; keep exact paths, numbers and commands):
+STATUS: done | partial | blocked
+RESULT: <the answer or outcome, one line>
+FINDINGS:
+- <fact> (path:line)
+CHANGED: <files you changed, or none>
+OPEN: <what is unresolved, or none>`;
+
+function subagentRules(compactReport: boolean): string {
+  if (!compactReport) return SUBAGENT_RULES;
+  return SUBAGENT_RULES.replace(/- Your final message is returned[^\n]*$/, `- ${SUBAGENT_REPORT_FORMAT}`);
+}
+
 export interface PromptParts {
   env: EnvInfo;
   /** Rendered memory files (COCO.md and friends). */
@@ -130,6 +147,42 @@ export function buildSystemPrompt(parts: PromptParts): string {
   return sections.join('\n\n');
 }
 
-export function buildSubagentPrompt(agentPrompt: string, env: EnvInfo, memory?: string): string {
-  return [agentPrompt.trim(), SUBAGENT_RULES, renderEnv(env), memory?.trim()].filter(Boolean).join('\n\n');
+export function buildSubagentPrompt(agentPrompt: string, env: EnvInfo, memory?: string, compactReport = true): string {
+  return [agentPrompt.trim(), subagentRules(compactReport), renderEnv(env), memory?.trim()].filter(Boolean).join('\n\n');
+}
+
+export interface SubagentBriefParts {
+  /** The agent definition's prompt. */
+  agentPrompt: string;
+  /** Tools the subagent may use (enforced when a call is made). */
+  tools: string[];
+  /** Skills preloaded by the agent definition, already rendered. */
+  skills?: string[];
+  /** Context from SubagentStart hooks. */
+  context?: string;
+  /** The task the caller wrote. */
+  task: string;
+  compactReport?: boolean;
+}
+
+/**
+ * The first message of a subagent that shares its parent's cached prompt prefix: it is sent the
+ * parent's exact tool definitions and system prompt (so those are read from the cache), and
+ * everything that makes it a subagent comes here instead. The fixed part goes first so that
+ * subagents of the same type also share it.
+ */
+export function buildSubagentBrief(parts: SubagentBriefParts): string {
+  const sections = [
+    '<subagent-instructions>',
+    'You are now running as a subagent on one delegated task, not as the main agent. Where these instructions differ from the system prompt, these win. ' +
+      'You cannot see the conversation that started you, and you cannot ask the user anything: the task below is all you know.',
+    parts.agentPrompt.trim(),
+    subagentRules(parts.compactReport ?? true),
+    `# Tools\nYou may use only these tools: ${parts.tools.join(', ') || '(none)'}. Other tools in your tool list are not available to you and calls to them fail.`,
+    ...(parts.skills ?? []),
+    parts.context?.trim() ?? '',
+    '</subagent-instructions>',
+    `# Task\n${parts.task.trim()}`,
+  ];
+  return sections.filter(Boolean).join('\n\n');
 }

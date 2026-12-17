@@ -10,6 +10,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { estimateCost, formatUsd } from '../agent/pricing.ts';
 import { meshFromStl } from './mesh.ts';
 import { parseSpec, runChecks, type CheckResult, type PartSpec } from './spec.ts';
 import type { BuildRecord } from './tools.ts';
@@ -28,8 +29,16 @@ export interface TaskResult {
   error?: string;
   kernel?: string;
   turns?: number;
+  /** All prompt tokens, cached or not, across the run (subagents and summaries included). */
   inputTokens?: number;
   outputTokens?: number;
+  /** Of inputTokens: read from / written to the provider's prompt cache. */
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  /** The model the agent ran on, as it reported it. */
+  model?: string;
+  /** Estimated USD from list prices (src/agent/pricing.ts); undefined when the model has no known price. */
+  costUsd?: number;
   seconds: number;
   /** The agent's last message, shortened. */
   answer?: string;
@@ -120,7 +129,13 @@ export async function runBench(opts: BenchOptions): Promise<TaskResult[]> {
     const prompt = `${task.prompt}\n\nThe requirements are in task.spec.json. Design the part, build it, and check it against task.spec.json with CadCheck until every check passes.`;
     const run = await runAgent(dir, prompt, opts);
     const seconds = (Date.now() - started) / 1000;
-    let summary: { result?: string; num_turns?: number; usage?: { input_tokens?: number; output_tokens?: number }; is_error?: boolean } = {};
+    let summary: {
+      result?: string;
+      num_turns?: number;
+      model?: string;
+      usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number };
+      is_error?: boolean;
+    } = {};
     try {
       summary = JSON.parse(run.stdout.trim().split('\n').at(-1) ?? '{}');
     } catch {
@@ -134,8 +149,19 @@ export async function runBench(opts: BenchOptions): Promise<TaskResult[]> {
       turns: summary.num_turns,
       inputTokens: summary.usage?.input_tokens,
       outputTokens: summary.usage?.output_tokens,
+      cacheReadTokens: summary.usage?.cache_read_input_tokens,
+      cacheWriteTokens: summary.usage?.cache_creation_input_tokens,
+      model: summary.model,
       answer: summary.result?.slice(0, 300),
     };
+    if (result.inputTokens !== undefined) {
+      result.costUsd = estimateCost(result.model, {
+        inputTokens: result.inputTokens,
+        outputTokens: result.outputTokens ?? 0,
+        cacheReadTokens: result.cacheReadTokens,
+        cacheWriteTokens: result.cacheWriteTokens,
+      });
+    }
     const record = lastBuild(dir);
     if (!record) {
       result.error = run.timedOut ? 'timed out before building anything' : run.code !== 0 && !summary.result ? `the agent failed: ${run.stderr.trim().split('\n').slice(-2).join(' ') || `exit code ${run.code}`}` : 'no part was built';
@@ -156,15 +182,54 @@ export async function runBench(opts: BenchOptions): Promise<TaskResult[]> {
   return results;
 }
 
-/** A Markdown table of the results, for a terminal or a README. */
+/** Token columns for one row: input, cache read (share of input), cache write, output, estimated cost. */
+function tokenCells(t: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number; costUsd?: number }): string[] {
+  if (t.inputTokens === undefined) return ['?', '?', '?', '?', '?'];
+  const read = t.cacheReadTokens ?? 0;
+  const share = t.inputTokens > 0 ? ` (${Math.round((read / t.inputTokens) * 100)}%)` : '';
+  return [
+    String(t.inputTokens),
+    t.cacheReadTokens === undefined ? '-' : `${read}${share}`,
+    t.cacheWriteTokens === undefined ? '-' : String(t.cacheWriteTokens),
+    String(t.outputTokens ?? 0),
+    t.costUsd === undefined ? '-' : `~${formatUsd(t.costUsd)}`,
+  ];
+}
+
+/** A Markdown table of the results, for a terminal or a README. Costs are estimates from list prices. */
 export function formatBench(results: TaskResult[], label: string): string {
   const passed = results.filter((r) => r.passed).length;
-  const lines = [`opencad bench · ${label}: ${passed}/${results.length} parts pass`, '', '| Part | Result | Turns | Tokens (in/out) | Time |', '| --- | --- | --- | --- | --- |'];
+  const lines = [
+    `opencad bench · ${label}: ${passed}/${results.length} parts pass`,
+    '',
+    '| Part | Result | Turns | Input tok | Cache read | Cache write | Output tok | Est. cost | Time |',
+    '| --- | --- | --- | --- | --- | --- | --- | --- | --- |',
+  ];
+  const total = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0 };
+  let counted = 0;
+  let priced = 0;
+  let seconds = 0;
   for (const r of results) {
     const failed = r.checks.filter((c) => c.status !== 'pass').map((c) => (c.status === 'skip' ? `${c.name} (not possible with this kernel)` : c.name));
     const outcome = r.passed ? 'pass' : r.error ? `fail: ${r.error}` : `fail: ${failed.join(', ')}`;
-    const tokens = r.inputTokens !== undefined ? `${r.inputTokens}/${r.outputTokens ?? 0}` : '?';
-    lines.push(`| ${r.id} | ${outcome} | ${r.turns ?? '?'} | ${tokens} | ${r.seconds.toFixed(0)}s |`);
+    lines.push(`| ${r.id} | ${outcome} | ${r.turns ?? '?'} | ${tokenCells(r).join(' | ')} | ${r.seconds.toFixed(0)}s |`);
+    seconds += r.seconds;
+    if (r.inputTokens !== undefined) {
+      counted++;
+      total.inputTokens += r.inputTokens;
+      total.outputTokens += r.outputTokens ?? 0;
+      total.cacheReadTokens += r.cacheReadTokens ?? 0;
+      total.cacheWriteTokens += r.cacheWriteTokens ?? 0;
+    }
+    if (r.costUsd !== undefined) {
+      priced++;
+      total.costUsd += r.costUsd;
+    }
   }
+  if (results.length > 1 || counted > 0) {
+    const cells = counted ? tokenCells({ ...total, costUsd: priced ? total.costUsd : undefined }) : tokenCells({});
+    lines.push(`| **total** | ${passed}/${results.length} | | ${cells.join(' | ')} | ${seconds.toFixed(0)}s |`);
+  }
+  if (priced) lines.push('', 'Est. cost is an estimate from list prices (src/agent/pricing.ts): cache writes 1.25x input, cache reads at the cached rate.');
   return lines.join('\n');
 }

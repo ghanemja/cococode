@@ -3,6 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fitTranscript } from '../agent/compact.ts';
+import { cachedShare, estimateCost, formatUsd } from '../agent/pricing.ts';
 import { renderTranscript } from '../providers/textTools.ts';
 import { highlight } from '../ui/highlight.ts';
 import type { Controller } from '../core/controller.ts';
@@ -126,17 +127,21 @@ function scopeFlag(args: string[]): { scope: SettingsScope; rest: string[] } {
 export function usageReport(ctl: Controller): string[] {
   const t = ctl.agent.totals;
   const tps = t.evalMs > 0 ? t.outputTokens / (t.evalMs / 1000) : 0;
+  const cost = estimateCost(ctl.client.model, t);
   return [
     heading('Session usage'),
     kv('Model', `${ctl.client.model} (${ctl.provider.name})`),
     kv('Requests', String(t.requests)),
     kv('Tool calls', String(t.toolUses)),
     kv('Input tokens', formatCount(t.inputTokens)),
+    ...(t.cacheReadTokens || t.cacheWriteTokens
+      ? [kv('  from cache', `${formatCount(t.cacheReadTokens)} read (${Math.round(cachedShare(t) * 100)}%) · ${formatCount(t.cacheWriteTokens)} written`)]
+      : []),
     kv('Output tokens', formatCount(t.outputTokens)),
     kv('Speed', tps ? `${tps.toFixed(1)} tokens/s` : 'n/a'),
     kv('Compactions', String(t.compactions)),
     kv('Duration', formatDuration(Date.now() - ctl.startedAt)),
-    kv('Cost', 'free (runs on your hardware)'),
+    kv('Cost', cost !== undefined ? `~${formatUsd(cost)} (estimate from list prices)` : ctl.provider.type === 'anthropic' ? 'unknown for this model' : 'free (runs on your hardware)'),
   ];
 }
 

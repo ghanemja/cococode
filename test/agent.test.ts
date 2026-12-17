@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { describe, test } from 'node:test';
 import type { AgentEvent, PermissionAnswer, PermissionPrompt } from '../src/agent/loop.ts';
 import { Agent, announcesAction } from '../src/agent/loop.ts';
-import { CLEARED_RESULT, fitTranscript, microcompact, recentTail } from '../src/agent/compact.ts';
+import { CLEARED_RESULT, fitTranscript, isSummaryRequest, microcompact, recentTail } from '../src/agent/compact.ts';
 import { TokenCalibrator, estimateTokens, messagesTokens } from '../src/agent/tokens.ts';
 import { buildSystemPrompt } from '../src/agent/systemPrompt.ts';
 import type { HooksConfig, Settings } from '../src/config/settings.ts';
@@ -877,7 +877,7 @@ describe('context management', () => {
     const filler = `${'lorem ipsum dolor sit amet '.repeat(120)}\n`;
     const h = harness(
       (req, i) => {
-        if (req.tools.length === 0) return { text: 'SUMMARY: the user asked to read files; a.txt and big.txt were read.' };
+        if (isSummaryRequest(req)) return { text: 'SUMMARY: the user asked to read files; a.txt and big.txt were read.' };
         if (i < 6) return { calls: [{ name: 'Bash', args: { command: `cat big.txt; echo ${i}` } }] };
         return { text: 'All done.' };
       },
@@ -904,7 +904,7 @@ describe('context management', () => {
     let summaries = 0;
     const h = harness(
       (req, i) => {
-        if (req.tools.length === 0) {
+        if (isSummaryRequest(req)) {
           summaries++;
           return { text: 'SUMMARY' };
         }
@@ -921,7 +921,7 @@ describe('context management', () => {
   test('a context-overflow error triggers compaction and a retry', async () => {
     let failed = false;
     const h = harness((req) => {
-      if (req.tools.length === 0) return { text: 'SUMMARY of earlier work.' };
+      if (isSummaryRequest(req)) return { text: 'SUMMARY of earlier work.' };
       if (!failed) {
         failed = true;
         return { throw: new ProviderError('context_overflow', 'prompt is too long', 400) };
@@ -937,7 +937,7 @@ describe('context management', () => {
 
   test('compaction restates the task list and the files in play', async () => {
     const h = harness((req, i) => {
-      if (req.tools.length === 0) return { text: 'SUMMARY: working on the parser.' };
+      if (isSummaryRequest(req)) return { text: 'SUMMARY: working on the parser.' };
       if (i === 0) return { calls: [{ name: 'Read', args: { file_path: 'a.txt' } }, { name: 'TodoWrite', args: { todos: [{ content: 'Fix the parser', status: 'in_progress' }, { content: 'Add tests', status: 'pending' }] } }] };
       return { text: 'ok' };
     });
@@ -957,7 +957,7 @@ describe('context management', () => {
     const big = `${'x'.repeat(200)}\n`.repeat(200);
     const h = harness(
       (req, i) => {
-        if (req.tools.length === 0) return { text: 'SUMMARY' };
+        if (isSummaryRequest(req)) return { text: 'SUMMARY' };
         if (i === 0) return { calls: [{ name: 'Read', args: { file_path: 'big.txt' } }, { name: 'Read', args: { file_path: 'b.txt' } }] };
         return { text: 'ok' };
       },
@@ -974,7 +974,7 @@ describe('context management', () => {
   });
 
   test('compaction restates invoked skills and the approved plan, within a budget', async () => {
-    const h = harness((req) => (req.tools.length === 0 ? { text: 'SUMMARY' } : { text: 'ok' }), { contextWindow: 16_000 });
+    const h = harness((req) => (isSummaryRequest(req) ? { text: 'SUMMARY' } : { text: 'ok' }), { contextWindow: 16_000 });
     (h.agent as unknown as { deps: { carryOver: () => unknown } }).deps.carryOver = () => ({
       plan: '1. Rename the module\n2. Update imports',
       skills: [
@@ -994,7 +994,7 @@ describe('context management', () => {
   test('a summary that comes back empty is requested once more', async () => {
     let summaries = 0;
     const h = harness((req) => {
-      if (req.tools.length > 0) return { text: 'ok' };
+      if (!isSummaryRequest(req)) return { text: 'ok' };
       return ++summaries === 1 ? { text: '   ' } : { text: 'SUMMARY on the second try' };
     });
     await h.run('start');
@@ -1009,7 +1009,7 @@ describe('context management', () => {
     const huge = 'summary word '.repeat(3000);
     const h = harness(
       (req, i) => {
-        if (req.tools.length === 0) {
+        if (isSummaryRequest(req)) {
           summaries++;
           return { text: huge };
         }
@@ -1024,13 +1024,14 @@ describe('context management', () => {
   });
 
   test('manual compaction replaces history with a summary', async () => {
-    const h = harness((req) => (req.tools.length === 0 ? { text: 'SUMMARY: discussed alpha.' } : { text: 'ok' }));
+    const h = harness((req) => (isSummaryRequest(req) ? { text: 'SUMMARY: discussed alpha.' } : { text: 'ok' }));
     await h.run('tell me about alpha');
     const events: AgentEvent[] = [];
     for await (const ev of h.agent.compact(new AbortController().signal, { auto: false, force: true, instructions: 'focus on alpha' })) events.push(ev);
     assert.ok(events.some((e) => e.type === 'compact' && e.phase === 'end'));
     assert.match(String((h.agent.messages[0] as UserMessage).content), /SUMMARY: discussed alpha/);
-    assert.match(String((h.provider.requests.at(-1)!.messages[0] as UserMessage).content), /focus on: focus on alpha/);
+    // The summary is asked for as one more turn of the conversation (sharing its cached prefix), with the focus in that request.
+    assert.match(String((h.provider.requests.at(-1)!.messages.at(-1) as UserMessage).content), /focus on: focus on alpha/);
   });
 });
 

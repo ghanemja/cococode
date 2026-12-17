@@ -14,6 +14,16 @@ export interface ChatRequest {
   keepAlive?: string;
   /** Ask for the whole reply in one response instead of a stream. Defaults to streaming. */
   stream?: boolean;
+  /**
+   * 'none' forbids tool calls while still sending the tool definitions (so the prompt prefix
+   * stays the same). Providers that cannot express it ignore it; callers must then cope with stray calls.
+   */
+  toolChoice?: 'auto' | 'none';
+  /**
+   * Mark the end of the stable system prompt (and of the per-session part after it) as prompt-cache
+   * breakpoints, where the provider supports explicit breakpoints. Default true.
+   */
+  cacheSystem?: boolean;
 }
 
 export type StreamEvent =

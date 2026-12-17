@@ -1,6 +1,6 @@
 import type { ModelClient } from '../providers/index.ts';
 import { renderTranscript } from '../providers/textTools.ts';
-import type { Message } from '../types.ts';
+import type { Message, ToolSpec, Usage } from '../types.ts';
 import { estimateTokens, messagesTokens } from './tokens.ts';
 
 export const CLEARED_RESULT = '[Old tool result cleared to save context. Run the tool again if you need it.]';
@@ -28,7 +28,8 @@ const SUMMARY_SYSTEM =
   'You write handoff summaries of coding sessions. The summary replaces the conversation, so whoever continues must be able to pick up the work from it alone. ' +
   'Be specific and accurate; do not invent anything that is not in the transcript.';
 
-const SUMMARY_INSTRUCTIONS = `Summarize the session above so the work can continue without the original conversation. Cover:
+/** The earlier prose format, kept for COCO_COMPACT_HANDOFFS=0. */
+const PROSE_SUMMARY_INSTRUCTIONS = `Summarize the session above so the work can continue without the original conversation. Cover:
 
 1. Goal: what the user asked for, quoting their wording where precision matters, and any constraints or preferences they stated.
 2. Key facts and decisions: technical details, commands, configuration and conclusions reached.
@@ -39,6 +40,41 @@ const SUMMARY_INSTRUCTIONS = `Summarize the session above so the work can contin
 
 Write only the summary.`;
 
+/**
+ * Compact sectioned hand-off. Terse lines instead of prose, but nothing exact is dropped:
+ * paths, numbers, identifiers, commands and error text are copied verbatim.
+ */
+const COMPACT_SUMMARY_INSTRUCTIONS = `Summarize the session above so work can continue from the summary alone. Use exactly these sections, terse lines, no prose paragraphs; omit an empty section. Copy exact values verbatim (paths, line numbers, names, numbers, commands, error text); never paraphrase them or invent anything.
+
+GOAL: <user's request, quoting their key wording>
+CONSTRAINTS:
+- <preference or limit the user stated>
+DECISIONS:
+- <decision> — <why>
+FILES:
+- <path>: <read | created | changed: what; code to remember exactly>
+ERRORS:
+- <error> -> <fix, or UNRESOLVED>
+STATE: <what was in progress at the very end>
+NEXT:
+1. <remaining step, in order>
+
+Write only the summary.`;
+
+/** First line of the request appended to the conversation when a summary shares the cached prefix. */
+export const SUMMARY_REQUEST_HEAD = '[Compaction] Stop the task for a moment: do not call any tools.';
+
+function summaryInstructions(compactFormat: boolean): string {
+  return compactFormat ? COMPACT_SUMMARY_INSTRUCTIONS : PROSE_SUMMARY_INSTRUCTIONS;
+}
+
+/** Whether a request is a compaction summary (either method). Tests and scripted servers use it. */
+export function isSummaryRequest(req: { tools: unknown[]; messages: Message[] }): boolean {
+  if (req.tools.length === 0) return true;
+  const last = req.messages.at(-1);
+  return last?.role === 'user' && typeof last.content === 'string' && last.content.startsWith(SUMMARY_REQUEST_HEAD);
+}
+
 /** Fit a transcript into a token budget by dropping the middle. */
 export function fitTranscript(text: string, budgetTokens: number): string {
   const budgetChars = Math.max(2000, Math.floor(budgetTokens * 3.2));
@@ -48,20 +84,107 @@ export function fitTranscript(text: string, budgetTokens: number): string {
   return `${text.slice(0, head)}\n\n[... middle of the session omitted to fit the context window ...]\n\n${text.slice(text.length - tail)}`;
 }
 
+/** The conversation's own request shape, so a summary can reuse its cached prefix. */
+export interface SharedPrefix {
+  system: string;
+  tools: ToolSpec[];
+  /** Estimated (calibrated) prompt tokens of the conversation as it would be sent now. */
+  contextTokens: number;
+}
+
 export interface SummarizeOptions {
   /** Extra focus from the user: /compact <instructions>. */
   instructions?: string;
   signal?: AbortSignal;
+  /**
+   * When given, the summary is requested as one more turn of the conversation itself (same
+   * system prompt, tools and messages, then a final user message with the instructions), so it
+   * reads the conversation's prompt cache instead of re-sending a re-rendered transcript.
+   */
+  shared?: SharedPrefix;
+  /** Use the compact sectioned format (default true). */
+  compactFormat?: boolean;
+  /** Send tool_choice none on the first shared attempt. Off by default: on Anthropic a tool_choice change invalidates the messages cache. */
+  forceToolChoiceNone?: boolean;
 }
 
-export async function summarize(client: ModelClient, messages: Message[], opts: SummarizeOptions = {}): Promise<string> {
+export interface SummaryResult {
+  summary: string;
+  /** Usage of every request made, for the session totals. */
+  usage: Usage[];
+  /** How the summary was produced. */
+  method: 'shared' | 'transcript';
+}
+
+/** Room kept free when a shared-prefix summary request is sized against the window. */
+export const SHARED_SUMMARY_MARGIN = 0.05;
+
+async function collect(
+  client: ModelClient,
+  req: Parameters<ModelClient['chat']>[0],
+): Promise<{ text: string; calls: number; usage?: Usage }> {
+  let text = '';
+  let calls = 0;
+  let usage: Usage | undefined;
+  for await (const event of client.chat(req)) {
+    if (event.type === 'text') text += event.text;
+    else if (event.type === 'tool_call') calls++;
+    else if (event.type === 'usage') usage = event.usage;
+  }
+  return { text: text.trim(), calls, usage };
+}
+
+function outputBudget(client: ModelClient): number {
   const window = client.profile.contextWindow;
-  const outputBudget = Math.min(client.profile.maxOutputTokens, Math.max(1024, Math.floor(window / 5)));
-  const promptBudget = window - outputBudget - estimateTokens(SUMMARY_SYSTEM) - estimateTokens(SUMMARY_INSTRUCTIONS) - 500;
-  const transcript = fitTranscript(renderTranscript(messages, 1200), Math.max(1000, promptBudget));
+  return Math.min(client.profile.maxOutputTokens, Math.max(1024, Math.floor(window / 5)));
+}
+
+/**
+ * Whether the conversation plus the summary request plus room for the summary fits the window
+ * with a margin. Compaction triggers before the window is full, so this usually holds; it does
+ * not after a context-overflow error, and then the transcript method (which trims the middle) is used.
+ */
+export function sharedSummaryFits(client: ModelClient, shared: SharedPrefix, request: string): boolean {
+  const window = client.profile.contextWindow;
+  const needed = shared.contextTokens + estimateTokens(request) + 16 + outputBudget(client);
+  return needed <= Math.floor(window * (1 - SHARED_SUMMARY_MARGIN));
+}
+
+export async function summarize(client: ModelClient, messages: Message[], opts: SummarizeOptions = {}): Promise<SummaryResult> {
+  const usage: Usage[] = [];
+  const compactFormat = opts.compactFormat ?? true;
+  const instructions = summaryInstructions(compactFormat);
   const focus = opts.instructions?.trim() ? `\n\nThe user asked that the summary focus on: ${opts.instructions.trim()}` : '';
-  const prompt = `<session>\n${transcript}\n</session>\n\n${SUMMARY_INSTRUCTIONS}${focus}`;
-  return client.complete(SUMMARY_SYSTEM, prompt, { signal: opts.signal, maxTokens: outputBudget });
+  const maxTokens = outputBudget(client);
+
+  if (opts.shared && messages.length > 0) {
+    const request = `${SUMMARY_REQUEST_HEAD} Your next reply replaces the conversation above.\n\n${instructions}${focus}`;
+    if (sharedSummaryFits(client, opts.shared, request)) {
+      const base = { system: opts.shared.system, tools: opts.shared.tools, messages: [...messages, { role: 'user' as const, content: request }], signal: opts.signal, maxTokens };
+      try {
+        let res = await collect(client, opts.forceToolChoiceNone ? { ...base, toolChoice: 'none' } : base);
+        if (res.usage) usage.push(res.usage);
+        // A model that reached for a tool instead of writing gets one more try with tools forbidden
+        // (that request forgoes the messages cache on Anthropic, which is why it is not the first try).
+        if (!res.text && res.calls > 0 && !opts.signal?.aborted && !opts.forceToolChoiceNone) {
+          res = await collect(client, { ...base, toolChoice: 'none' });
+          if (res.usage) usage.push(res.usage);
+        }
+        if (res.text) return { summary: res.text, usage, method: 'shared' };
+      } catch (err) {
+        if (opts.signal?.aborted) throw err;
+        // Fall through to the transcript method: it trims the middle and asks for no tools.
+      }
+    }
+  }
+
+  const window = client.profile.contextWindow;
+  const promptBudget = window - maxTokens - estimateTokens(SUMMARY_SYSTEM) - estimateTokens(instructions) - 500;
+  const transcript = fitTranscript(renderTranscript(messages, 1200), Math.max(1000, promptBudget));
+  const prompt = `<session>\n${transcript}\n</session>\n\n${instructions}${focus}`;
+  const res = await collect(client, { system: SUMMARY_SYSTEM, messages: [{ role: 'user', content: prompt }], tools: [], signal: opts.signal, maxTokens });
+  if (res.usage) usage.push(res.usage);
+  return { summary: res.text, usage, method: 'transcript' };
 }
 
 /**

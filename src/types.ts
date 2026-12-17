@@ -26,8 +26,13 @@ export interface ToolCall {
 export type StopReason = 'stop' | 'tool_calls' | 'length' | 'aborted' | 'error';
 
 export interface Usage {
+  /** Every prompt token of the request, cached or not (so context-size estimates stay right). */
   inputTokens: number;
   outputTokens: number;
+  /** Of `inputTokens`, how many were read from the provider's prompt cache (when it reports it). */
+  cacheReadTokens?: number;
+  /** Of `inputTokens`, how many were written to the prompt cache (Anthropic bills these at a premium). */
+  cacheWriteTokens?: number;
   /** Wall-clock generation time for this response, if the server reported it. */
   evalMs?: number;
   tokensPerSecond?: number;

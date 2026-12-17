@@ -32,6 +32,30 @@ export interface RawAssistantContent {
 
 const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 
+/**
+ * Where the per-session part of coco's system prompt starts (the environment section that
+ * renderEnv() writes, followed by memory files). Everything before it is the same for every
+ * session with the same tools and settings.
+ */
+export const SESSION_PART_MARKER = '\n\n# Environment\n';
+
+/**
+ * The system prompt as cacheable text blocks. Prompt caching is a prefix match over
+ * tools -> system -> messages, so a breakpoint on the stable block caches tools + the
+ * stable prompt (shared across sessions, subagents and summaries), and one on the
+ * session block caches the whole system prompt. With the top-level automatic breakpoint
+ * on the conversation tail this uses 3 of the 4 allowed breakpoints.
+ */
+export function systemBlocks(system: string): Anthropic.TextBlockParam[] {
+  const cache: Anthropic.CacheControlEphemeral = { type: 'ephemeral' };
+  const at = system.indexOf(SESSION_PART_MARKER);
+  if (at <= 0) return [{ type: 'text', text: system, cache_control: cache }];
+  return [
+    { type: 'text', text: system.slice(0, at), cache_control: cache },
+    { type: 'text', text: system.slice(at + 2), cache_control: { ...cache } },
+  ];
+}
+
 function imageBlock(img: ImagePart): Anthropic.ImageBlockParam {
   return {
     type: 'image',
@@ -164,7 +188,7 @@ export class AnthropicProvider implements Provider {
       // Caches the stable prefix (tools, system prompt, earlier turns) between requests.
       cache_control: { type: 'ephemeral' },
     };
-    if (req.system) params.system = req.system;
+    if (req.system) params.system = req.cacheSystem === false ? req.system : systemBlocks(req.system);
     if (req.tools.length) {
       const streaming = req.stream !== false;
       params.tools = req.tools.map((t) => ({
@@ -174,6 +198,9 @@ export class AnthropicProvider implements Provider {
         // Stream large inputs (file bodies, CAD scripts) as they are written; inputs are parsed strictly below.
         ...(streaming ? { eager_input_streaming: true } : {}),
       }));
+      // `none` keeps the tool definitions (and so the cached prefix) but forbids calls. Forced
+      // `any`/`tool` choices are rejected by current models and never sent.
+      if (req.toolChoice === 'none') params.tool_choice = { type: 'none' };
     }
     // Thinking: adaptive where the model supports it, with summaries shown; a level sets effort.
     if (this.adaptive.get(req.model) !== false) {
@@ -241,7 +268,17 @@ export class AnthropicProvider implements Provider {
             case 'message_delta':
               stop = event.delta.stop_reason;
               if (stop === 'refusal') refusal = refusalText((event.delta as { stop_details?: unknown }).stop_details);
-              if (event.usage?.output_tokens !== undefined) usage = { ...usage, outputTokens: event.usage.output_tokens };
+              if (event.usage) {
+                // The delta's counts are cumulative; input-side fields are only present when the server restates them.
+                const d = event.usage;
+                if (typeof d.input_tokens === 'number' || typeof d.cache_read_input_tokens === 'number' || typeof d.cache_creation_input_tokens === 'number') {
+                  const read = d.cache_read_input_tokens ?? usage.cacheReadTokens ?? 0;
+                  const write = d.cache_creation_input_tokens ?? usage.cacheWriteTokens ?? 0;
+                  const uncached = d.input_tokens ?? usage.inputTokens - (usage.cacheReadTokens ?? 0) - (usage.cacheWriteTokens ?? 0);
+                  usage = { ...usage, inputTokens: uncached + read + write, cacheReadTokens: read, cacheWriteTokens: write };
+                }
+                if (typeof d.output_tokens === 'number') usage = { ...usage, outputTokens: d.output_tokens };
+              }
               break;
             default:
               break;
@@ -312,11 +349,19 @@ export class AnthropicProvider implements Provider {
   }
 }
 
-function usageOf(u: Anthropic.Usage | Anthropic.MessageDeltaUsage | undefined, output: number): Usage {
+/**
+ * Anthropic reports `input_tokens` as only the uncached remainder; coco's `inputTokens` is the
+ * whole prompt (context-size estimates depend on it), with the cached parts broken out.
+ */
+export function usageOf(u: Anthropic.Usage | Anthropic.MessageDeltaUsage | undefined, output: number): Usage {
   const r = (u ?? {}) as { input_tokens?: number | null; cache_read_input_tokens?: number | null; cache_creation_input_tokens?: number | null };
+  const read = r.cache_read_input_tokens ?? 0;
+  const write = r.cache_creation_input_tokens ?? 0;
   return {
-    inputTokens: (r.input_tokens ?? 0) + (r.cache_read_input_tokens ?? 0) + (r.cache_creation_input_tokens ?? 0),
+    inputTokens: (r.input_tokens ?? 0) + read + write,
     outputTokens: output,
+    cacheReadTokens: read,
+    cacheWriteTokens: write,
   };
 }
 

@@ -1,4 +1,4 @@
-import { DEFAULTS, type Settings } from '../config/settings.ts';
+import { DEFAULTS, compactHandoffsEnabled, prefixSharingEnabled, type Settings } from '../config/settings.ts';
 import type { HookRunner } from '../hooks/hooks.ts';
 import type { PermissionManager, Suggestion } from '../permissions/manager.ts';
 import type { ModelClient } from '../providers/index.ts';
@@ -89,6 +89,50 @@ export interface AgentDeps {
   afterTool?: (toolName: string, input: Record<string, unknown>) => string | undefined;
   /** A chance to explain a call to a tool that is not on offer (for instance one that is not loaded yet). */
   unknownTool?: (name: string) => string | undefined;
+  /**
+   * Names of the tools this agent may run, when that is narrower than the tool definitions it is
+   * sent. A subagent that shares its parent's cached prompt prefix is sent the parent's full tool
+   * list, so its own limits are enforced here, when a call is made.
+   */
+  allowedTools?: ReadonlySet<string>;
+}
+
+/** Token and request counts for a session (or one agent in it). */
+export interface UsageTotals {
+  inputTokens: number;
+  outputTokens: number;
+  /** Prompt tokens read from the provider's cache (part of inputTokens). */
+  cacheReadTokens: number;
+  /** Prompt tokens written to the provider's cache (part of inputTokens). */
+  cacheWriteTokens: number;
+  requests: number;
+  toolUses: number;
+  evalMs: number;
+  compactions: number;
+}
+
+export function emptyTotals(): UsageTotals {
+  return { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, requests: 0, toolUses: 0, evalMs: 0, compactions: 0 };
+}
+
+/** Count one model request's usage. */
+export function addUsage(totals: UsageTotals, usage: Usage): void {
+  totals.requests++;
+  totals.inputTokens += usage.inputTokens;
+  totals.outputTokens += usage.outputTokens;
+  totals.cacheReadTokens += usage.cacheReadTokens ?? 0;
+  totals.cacheWriteTokens += usage.cacheWriteTokens ?? 0;
+  totals.evalMs += usage.evalMs ?? 0;
+}
+
+/** Fold a subagent's token usage into the session's (tool uses and compactions stay its own). */
+export function foldTotals(into: UsageTotals, from: UsageTotals): void {
+  into.inputTokens += from.inputTokens;
+  into.outputTokens += from.outputTokens;
+  into.cacheReadTokens += from.cacheReadTokens;
+  into.cacheWriteTokens += from.cacheWriteTokens;
+  into.requests += from.requests;
+  into.evalMs += from.evalMs;
 }
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -228,7 +272,7 @@ const REPEAT_EXEMPT = new Set(['BashOutput']);
 export class Agent {
   messages: Message[] = [];
   /** Totals across the session, for /usage. */
-  totals = { inputTokens: 0, outputTokens: 0, requests: 0, toolUses: 0, evalMs: 0, compactions: 0 };
+  totals: UsageTotals = emptyTotals();
   lastUsage?: Usage;
   private readonly deps: AgentDeps;
   private readonly calibrator = new TokenCalibrator();
@@ -499,10 +543,7 @@ export class Agent {
         usage.tokensPerSecond = usage.outputTokens / (elapsed / 1000);
         usage.evalMs ??= elapsed;
       }
-      this.totals.requests++;
-      this.totals.inputTokens += usage.inputTokens;
-      this.totals.outputTokens += usage.outputTokens;
-      this.totals.evalMs += usage.evalMs ?? 0;
+      addUsage(this.totals, usage);
       yield { type: 'usage', usage };
 
       const assistant: AssistantMessage = { role: 'assistant', content: text, usage, model: client.model, stopReason };
@@ -650,10 +691,20 @@ export class Agent {
 
     // Validate up front so we know which calls may share a batch.
     const prepared = calls.map((call) => {
+      const allowed = this.deps.allowedTools;
       const tool = this.resolveTool(call.name, tools);
       if (!tool) {
         const hint = this.deps.unknownTool?.(call.name);
-        return { call, tool: undefined, input: undefined, error: hint ?? `Unknown tool "${call.name}". Available tools: ${tools.map((t) => t.name).join(', ')}.` };
+        const names = tools.map((t) => t.name).filter((n) => !allowed || allowed.has(n));
+        return { call, tool: undefined, input: undefined, error: hint ?? `Unknown tool "${call.name}". Available tools: ${names.join(', ')}.` };
+      }
+      if (allowed && !allowed.has(tool.name)) {
+        return {
+          call,
+          tool: undefined,
+          input: undefined,
+          error: `The tool ${tool.name} is not available to this agent. Use only: ${tools.map((t) => t.name).filter((n) => allowed.has(n)).join(', ') || '(no tools)'}.`,
+        };
       }
       if (call.parseError === TRUNCATED_ARGS) {
         return {
@@ -930,6 +981,11 @@ export class Agent {
     const { deps } = this;
     const before = this.contextTokens();
     if (this.messages.length === 0) return;
+    // The conversation exactly as the provider last saw it (microcompaction below rewrites old tool
+    // results in place), so a summary request can reuse its cached prefix.
+    const sharing = prefixSharingEnabled(deps.settings);
+    const asSent = sharing ? this.messages.map((m) => (m.role === 'tool' ? { ...m } : m)) : this.messages;
+    const sharedTools = sharing ? toolSpecs(this.activeTools()) : [];
 
     if (opts.auto && !opts.force) {
       const freed = this.calibrator.apply(microcompact(this.messages));
@@ -955,9 +1011,21 @@ export class Agent {
     yield { type: 'compact', phase: 'start', before, auto: opts.auto };
     let summary: string;
     try {
-      summary = await summarize(deps.client, this.messages, { instructions, signal });
+      const summarizeOnce = async (): Promise<string> => {
+        const res = await summarize(deps.client, sharing ? asSent : this.messages, {
+          instructions,
+          signal,
+          compactFormat: compactHandoffsEnabled(deps.settings),
+          // An automatic forced compaction follows a context-overflow error: the conversation as sent does not fit.
+          shared: sharing && !(opts.auto && opts.force) ? { system: deps.system(), tools: sharedTools, contextTokens: before } : undefined,
+        });
+        for (const u of res.usage) addUsage(this.totals, u);
+        debug('compact', `summary via ${res.method}`, res.usage);
+        return res.summary;
+      };
+      summary = await summarizeOnce();
       // A reply with no summary in it is worth one more try before giving up.
-      if (!summary.trim() && !signal.aborted) summary = await summarize(deps.client, this.messages, { instructions, signal });
+      if (!summary.trim() && !signal.aborted) summary = await summarizeOnce();
     } catch (err) {
       if (signal.aborted) return;
       yield { type: 'notice', level: 'error', text: `Compaction failed: ${err instanceof Error ? err.message : String(err)}` };

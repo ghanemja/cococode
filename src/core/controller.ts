@@ -6,8 +6,9 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { AgentEvent, PermissionAnswer, PermissionPrompt } from '../agent/loop.ts';
-import { Agent } from '../agent/loop.ts';
-import { buildSubagentPrompt, buildSystemPrompt, gatherEnv, type EnvInfo } from '../agent/systemPrompt.ts';
+import { Agent, foldTotals } from '../agent/loop.ts';
+import { subagentSetup } from '../agent/subagent.ts';
+import { buildSystemPrompt, gatherEnv, type EnvInfo } from '../agent/systemPrompt.ts';
 import { CAD_PROMPT, kernelSection } from '../cad/prompt.ts';
 import { CadState, cadTools } from '../cad/tools.ts';
 import { LiveViewer } from '../cad/viewer.ts';
@@ -1034,13 +1035,26 @@ export class Controller implements RuntimeHandle {
       const started = await this.hooks.run('SubagentStart', { agent_type: def.name }, def.name, req.signal);
       startContext = started.additionalContext ?? '';
     }
-    const system = [buildSubagentPrompt(def.prompt, { ...this.env, cwd: this.session.cwd }, def.omitMemory ? '' : this.memoryText), ...preloaded, startContext]
-      .filter(Boolean)
-      .join('\n\n');
+    // On the session model the subagent shares the main conversation's cached prompt prefix.
+    const setup = subagentSetup({
+      settings: this.settings,
+      sameModel: client === this.client,
+      agentPrompt: def.prompt,
+      omitMemory: def.omitMemory,
+      memory: this.memoryText,
+      env: { ...this.env, cwd: this.session.cwd },
+      tools,
+      parentTools: () => this.tools(),
+      parentSystem: () => this.systemPrompt(),
+      skills: preloaded,
+      context: startContext,
+      task: req.prompt,
+    });
     const agent = new Agent({
       client,
-      tools: () => tools,
-      system: () => system,
+      tools: setup.tools,
+      system: setup.system,
+      allowedTools: setup.allowedTools,
       session: this.session,
       permissions: this.permissions,
       hooks: this.hooks,
@@ -1055,7 +1069,7 @@ export class Controller implements RuntimeHandle {
     let tokens = 0;
     let error: string | undefined;
     const activity: string[] = [];
-    for await (const ev of agent.run(req.prompt, req.signal)) {
+    for await (const ev of agent.run(setup.firstMessage, req.signal)) {
       if (ev.type === 'tool_start') {
         toolUses++;
         activity.push(`${ev.call.name}${ev.label ? `(${ev.label})` : ''}`);
@@ -1067,10 +1081,7 @@ export class Controller implements RuntimeHandle {
       }
     }
     // Fold the subagent's usage into the session totals.
-    this.agent.totals.inputTokens += agent.totals.inputTokens;
-    this.agent.totals.outputTokens += agent.totals.outputTokens;
-    this.agent.totals.requests += agent.totals.requests;
-    this.agent.totals.evalMs += agent.totals.evalMs;
+    foldTotals(this.agent.totals, agent.totals);
     const text = agent.lastAssistantText();
     if (error) return { text: `The subagent failed: ${error}${text ? `\n\nPartial output:\n${text}` : ''}`, toolUses, tokens, isError: true };
     return { text, toolUses, tokens };

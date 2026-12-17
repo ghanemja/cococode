@@ -4,6 +4,7 @@
  */
 import * as readline from 'node:readline';
 import type { AgentEvent } from '../agent/loop.ts';
+import { estimateCost } from '../agent/pricing.ts';
 import { runSlash, type CommandIO } from '../commands/builtin.ts';
 import type { Controller } from '../core/controller.ts';
 import type { ImagePart, JsonSchema } from '../types.ts';
@@ -161,7 +162,14 @@ async function runOne(ctl: Controller, opts: PrintOptions, state: { announced: b
                 ...(ev.message.content ? [{ type: 'text', text: ev.message.content }] : []),
                 ...(ev.message.toolCalls ?? []).map((call) => ({ type: 'tool_use', id: call.id, name: call.name, input: call.arguments })),
               ],
-              usage: ev.message.usage ? { input_tokens: ev.message.usage.inputTokens, output_tokens: ev.message.usage.outputTokens } : undefined,
+              usage: ev.message.usage
+                ? {
+                    input_tokens: ev.message.usage.inputTokens,
+                    output_tokens: ev.message.usage.outputTokens,
+                    ...(ev.message.usage.cacheReadTokens !== undefined ? { cache_read_input_tokens: ev.message.usage.cacheReadTokens } : {}),
+                    ...(ev.message.usage.cacheWriteTokens !== undefined ? { cache_creation_input_tokens: ev.message.usage.cacheWriteTokens } : {}),
+                  }
+                : undefined,
             },
           });
         }
@@ -271,8 +279,17 @@ async function runOne(ctl: Controller, opts: PrintOptions, state: { announced: b
     num_turns: turns,
     duration_ms: Date.now() - started,
     model: ctl.client.model,
-    usage: { input_tokens: totals.inputTokens, output_tokens: totals.outputTokens, requests: totals.requests, tool_uses: totals.toolUses },
-    total_cost_usd: 0,
+    // input_tokens counts every prompt token; the cache_* fields say how many of them were read from / written to the prompt cache.
+    usage: {
+      input_tokens: totals.inputTokens,
+      output_tokens: totals.outputTokens,
+      cache_read_input_tokens: totals.cacheReadTokens,
+      cache_creation_input_tokens: totals.cacheWriteTokens,
+      requests: totals.requests,
+      tool_uses: totals.toolUses,
+    },
+    // An estimate from list prices (src/agent/pricing.ts); 0 for local models and unknown prices.
+    total_cost_usd: estimateCost(ctl.client.model, totals) ?? 0,
     permission_denials: denials,
   };
 

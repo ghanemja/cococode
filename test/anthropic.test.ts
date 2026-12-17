@@ -112,7 +112,8 @@ describe('Anthropic provider', () => {
     assert.ok(raw && raw.type === 'raw');
     assert.deepEqual(raw.raw.blocks[0], { type: 'thinking', thinking: 'Need the file.', signature: 'sig-abc' });
     const usage = events.find((e) => e.type === 'usage');
-    assert.deepEqual(usage && usage.type === 'usage' && usage.usage, { inputTokens: 100, outputTokens: 42 });
+    // inputTokens is the whole prompt; the cached part is broken out.
+    assert.deepEqual(usage && usage.type === 'usage' && usage.usage, { inputTokens: 100, outputTokens: 42, cacheReadTokens: 90, cacheWriteTokens: 0 });
     assert.deepEqual(events.at(-1), { type: 'done', stopReason: 'tool_calls' });
 
     const chat = s.requests.find((r) => r.path === '/v1/messages')!;
@@ -121,6 +122,8 @@ describe('Anthropic provider', () => {
     assert.equal(chat.body.temperature, undefined, 'sampling parameters are never sent');
     assert.deepEqual(chat.body.thinking, { type: 'adaptive', display: 'summarized' });
     assert.deepEqual(chat.body.cache_control, { type: 'ephemeral' });
+    // The system prompt is a cache breakpoint of its own, so tools + system are a reusable entry.
+    assert.deepEqual(chat.body.system, [{ type: 'text', text: 'You are a CAD agent.', cache_control: { type: 'ephemeral' } }]);
     assert.equal(chat.body.tools[0].eager_input_streaming, true);
     assert.equal(chat.body.tools[0].input_schema.type, 'object');
   });

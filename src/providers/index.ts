@@ -1,5 +1,5 @@
 import type { ProviderConfig, Settings } from '../config/settings.ts';
-import { DEFAULTS } from '../config/settings.ts';
+import { DEFAULTS, prefixSharingEnabled } from '../config/settings.ts';
 import { storedKey } from '../config/credentials.ts';
 import type { ToolCall } from '../types.ts';
 import { ANTHROPIC_BASE_URL, AnthropicProvider, DEFAULT_ANTHROPIC_MODEL } from './anthropic.ts';
@@ -351,6 +351,7 @@ export class ModelClient {
       temperature: req.temperature ?? this.settings.temperature,
       thinking: req.thinking ?? this.settings.thinking,
       keepAlive: this.settings.keepAlive ?? DEFAULTS.keepAlive,
+      cacheSystem: req.cacheSystem ?? prefixSharingEnabled(this.settings),
     };
 
     // A hung server would otherwise hang the session: give up when nothing at all arrives for too long.

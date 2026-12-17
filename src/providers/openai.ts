@@ -81,7 +81,7 @@ export interface OpenAIOptions {
 }
 
 /** Optional request fields that some servers reject; dropped one at a time on a 400. */
-const OPTIONAL_FIELDS = ['stream_options', 'parallel_tool_calls', 'reasoning_effort'] as const;
+const OPTIONAL_FIELDS = ['stream_options', 'parallel_tool_calls', 'reasoning_effort', 'tool_choice'] as const;
 
 export class OpenAIProvider implements Provider {
   readonly type = 'openai' as const;
@@ -123,6 +123,7 @@ export class OpenAIProvider implements Provider {
       }));
       // llama.cpp only emits several calls per turn when asked to.
       if (!this.rejected.has('parallel_tool_calls')) body.parallel_tool_calls = true;
+      if (req.toolChoice === 'none' && !this.rejected.has('tool_choice')) body.tool_choice = 'none';
     }
     if (req.maxTokens) body.max_tokens = req.maxTokens;
     if (req.temperature !== undefined) body.temperature = req.temperature;
@@ -187,19 +188,26 @@ export class OpenAIProvider implements Provider {
         throw new ProviderError(classifyError(500, message), message);
       }
 
-      const u = chunk.usage as { prompt_tokens?: number; completion_tokens?: number } | undefined;
+      const u = chunk.usage as { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } | null } | undefined;
       if (u && (u.prompt_tokens !== undefined || u.completion_tokens !== undefined)) {
         usage = { ...(usage ?? {}), inputTokens: u.prompt_tokens ?? usage?.inputTokens ?? 0, outputTokens: u.completion_tokens ?? usage?.outputTokens ?? 0 };
+        // OpenAI, vLLM and recent llama.cpp report reused prefix tokens here.
+        const cached = u.prompt_tokens_details?.cached_tokens;
+        if (typeof cached === 'number') usage.cacheReadTokens = cached;
       }
-      // llama.cpp reports generation speed in a `timings` object.
-      const timings = chunk.timings as { predicted_per_second?: number; predicted_ms?: number; prompt_n?: number; predicted_n?: number } | undefined;
+      // llama.cpp reports generation speed in a `timings` object, and the prompt tokens it
+      // reused from its KV cache as `cache_n` (`prompt_n` is only the newly processed part).
+      const timings = chunk.timings as { predicted_per_second?: number; predicted_ms?: number; prompt_n?: number; predicted_n?: number; cache_n?: number } | undefined;
       if (timings) {
+        const cacheN = typeof timings.cache_n === 'number' ? timings.cache_n : undefined;
         usage = {
-          inputTokens: usage?.inputTokens ?? timings.prompt_n ?? 0,
+          ...(usage ?? {}),
+          inputTokens: usage?.inputTokens ?? (timings.prompt_n !== undefined ? timings.prompt_n + (cacheN ?? 0) : 0),
           outputTokens: usage?.outputTokens ?? timings.predicted_n ?? 0,
           evalMs: timings.predicted_ms,
           tokensPerSecond: timings.predicted_per_second,
         };
+        if (usage.cacheReadTokens === undefined && cacheN !== undefined) usage.cacheReadTokens = cacheN;
       }
 
       const choice = (chunk.choices as Record<string, unknown>[] | undefined)?.[0];

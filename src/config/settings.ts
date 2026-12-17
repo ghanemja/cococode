@@ -171,6 +171,30 @@ export interface Settings {
   disabledMcpServers?: string[];
   /** Transcripts older than this are deleted at startup. */
   cleanupPeriodDays?: number;
+  /**
+   * Let subagents and compaction summaries reuse the main conversation's cached prompt
+   * prefix (same tools, same system prompt), and mark the system prompt as a cache
+   * breakpoint. Default true; COCO_PREFIX_SHARING=0 turns it off (for A/B measurement).
+   */
+  prefixSharing?: boolean;
+  /** Ask subagents and summaries for compact structured hand-offs instead of prose. Default true; COCO_COMPACT_HANDOFFS=0 turns it off. */
+  compactHandoffs?: boolean;
+}
+
+function envFlag(name: string): boolean | undefined {
+  const v = process.env[name]?.trim().toLowerCase();
+  if (v === undefined || v === '') return undefined;
+  return !(v === '0' || v === 'false' || v === 'off' || v === 'no');
+}
+
+/** Whether subagents and summaries share the cached prompt prefix. The environment variable wins over settings. */
+export function prefixSharingEnabled(settings?: Pick<Settings, 'prefixSharing'>): boolean {
+  return envFlag('COCO_PREFIX_SHARING') ?? settings?.prefixSharing ?? true;
+}
+
+/** Whether hand-offs (subagent reports, compaction summaries) use the compact structured format. */
+export function compactHandoffsEnabled(settings?: Pick<Settings, 'compactHandoffs'>): boolean {
+  return envFlag('COCO_COMPACT_HANDOFFS') ?? settings?.compactHandoffs ?? true;
 }
 
 export type SettingsScope = 'user' | 'project' | 'local';
