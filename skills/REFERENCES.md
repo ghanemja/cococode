@@ -43,6 +43,19 @@ The skills are original summaries. No text is copied from the works below. Numbe
 - Covestro (formerly Bayer MaterialScience): snap-fit joints for plastics, design guide.
 - *The Fabricator* (S. Benson): articles on the K-factor.
 
+## Assemblies and tolerances (assemblies, tolerance-stackup)
+
+- G. Boothroyd, P. Dewhurst, W. Knight: *Product Design for Manufacture and Assembly*.
+- E. T. Fortini: *Dimensioning for Interchangeable Manufacture*.
+- P. J. Drake (ed.): *Dimensioning and Tolerancing Handbook*.
+- C. M. Creveling: *Tolerance Design*.
+- ISO 286-1/-2:2010 (limits and fits), ISO 2768-1 (general tolerances).
+
+## Standard-part data (PartLookup)
+
+- bd_warehouse 0.4.0 tables (github.com/gumyr/bd_warehouse), Apache-2.0, bundled unmodified in `data/parts` with LICENSE and NOTICE.
+- ISO 15 boundary dimensions for common deep groove ball bearings (in `src/cad/standards.ts`).
+
 ## Open documentation (licences)
 
 - build123d: Apache-2.0.

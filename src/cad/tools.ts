@@ -15,6 +15,9 @@ import { renderPreview, type ViewName } from './render.ts';
 import { formatChecks, parseSpec, runChecks } from './spec.ts';
 import { threeMf } from './threemf.ts';
 import { meshAnalyzeTool } from './scantool.ts';
+import { partLookupTool } from './parts.ts';
+import { cadAssemblyTool } from './assemblytool.ts';
+import { cadStackupTool } from './stackuptool.ts';
 import type { Overlay } from './overlay.ts';
 
 const fmt = (n: number | undefined, digits = 2): string =>
@@ -632,5 +635,5 @@ export function cadExportTool(state: CadState): Tool<CadExportInput> {
 }
 
 export function cadTools(state: CadState): Tool[] {
-  return [cadRunTool(state), cadRenderTool(state), cadInspectTool(state), cadCheckTool(state), cadExportTool(state), meshAnalyzeTool(state)];
+  return [cadRunTool(state), cadRenderTool(state), cadInspectTool(state), cadCheckTool(state), cadExportTool(state), meshAnalyzeTool(state), partLookupTool(), cadAssemblyTool(state), cadStackupTool()];
 }

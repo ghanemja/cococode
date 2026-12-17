@@ -294,7 +294,25 @@ The CAD tools:
 - **MeshAnalyze** measures any mesh or scan (STL, OBJ, PLY, XYZ point clouds). It finds the flat
   faces, cylinders and spheres the part is made of, thicknesses between opposite faces, hole
   patterns and the standard size each hole matches, in a frame where the part rests on z = 0.
-  It also cuts sections, and compares a rebuilt model with the original after aligning the two.
+  It also cuts sections, and compares a rebuilt model with the original after aligning the two:
+  the deviation is painted on the part in the live view, and the differences are named as
+  features ("Boss at (0, 0, 8): ⌀18 in the scan, ⌀17 in the CAD. Likely boss_d = 17; try
+  boss_d = 18", "The scan has a ⌀3.4 hole at (23, 13) that the CAD does not: M3 clearance").
+- **PartLookup** knows standard parts and the feature that receives each: clearance and tap
+  holes, heat-set inserts (hole, depth, minimum thickness), socket, countersunk and hex screws
+  (counterbores), nuts (nut traps), washers, ball and roller bearings (seats and shoulders),
+  O-rings and glands, DIN 471/472 circlips, keys and G pipe threads. Say "M3 heat-set insert" or
+  "608 bearing" and the agent models the right hole. The tables come from
+  [bd_warehouse](https://github.com/gumyr/bd_warehouse) (Apache-2.0, in `data/parts`).
+
+- **CadAssembly** checks several parts together: where they collide and by how much (painted red
+  in the live view), the gaps between them, how far a lid opens or a slide travels before it
+  hits something, a bill of materials with mass per part, and the centre of gravity.
+- **CadStackup** answers "will it always fit?": worst-case, RSS and Monte Carlo stack-ups with
+  each dimension's share of the variation, and ISO 286 limits and fits (`8H7/g6`) and ISO 2768
+  general tolerances computed, not looked up.
+
+![Deviation between a scan and a rebuild, painted on the part](docs/media/deviation-map.png)
 
 Builds run as a separate program, so coco asks before running a Python script, as it does for shell
 commands. OpenSCAD scripts cannot touch your files and run without asking. Build output goes to
@@ -332,6 +350,8 @@ up:
 | `fits-and-fasteners` | ISO 273 clearance holes, tap drills, screws, nuts, heat-set inserts, bearings, ISO 286 fits |
 | `sheet-metal` | Bend radius, K-factor and flat pattern, flange length, reliefs, hole spacing |
 | `mechanisms` | Snap fits, living hinges, print-in-place joints, gears, pins and slides |
+| `assemblies` | Multi-part scripts, interference and motion checks, BOM with bought parts, mass, design for assembly |
+| `tolerance-stackup` | Dimension chains, worst case vs RSS vs Monte Carlo, which tolerance to tighten, ISO fits |
 
 They are original summaries written from engineering references, published papers and
 manufacturer design guides, listed in [skills/REFERENCES.md](skills/REFERENCES.md). The tables were

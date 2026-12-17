@@ -1,0 +1,4 @@
+Standard-part tables in this folder come from bd_warehouse 0.4.0
+(https://github.com/gumyr/bd_warehouse), copyright its authors, licensed
+under the Apache License 2.0 (see LICENSE in this folder). The files are
+copied unmodified; opencad reads them through src/cad/parts.ts.

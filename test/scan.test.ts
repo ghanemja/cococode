@@ -29,6 +29,7 @@ import {
 import { meshAnalyzeTool } from '../src/cad/scantool.ts';
 import { holeStandard } from '../src/cad/standards.ts';
 import { paintField, refineTriangles } from '../src/cad/overlay.ts';
+import { lookupParts, TABLES, loadTables } from '../src/cad/parts.ts';
 import { CadState } from '../src/cad/tools.ts';
 import type { Vec3 } from '../src/cad/kernel.ts';
 import { makeContext, tempProject } from './helpers.ts';
@@ -280,9 +281,41 @@ describe('standard sizes', () => {
   test('measured holes map to standard parts', () => {
     assert.match(holeStandard(3.402)!, /M3 clearance, ISO 273 medium/);
     assert.match(holeStandard(2.5)!, /M3 tap drill/);
-    assert.match(holeStandard(22.02)!, /608 bearing seat/);
+    assert.match(holeStandard(22.02)!, /608\/.* bearing seat/);
     assert.match(holeStandard(12.01)!, /nominal ⌀12/);
     assert.equal(holeStandard(7.31), undefined);
+  });
+});
+
+describe('standard parts', () => {
+  test('every bundled table loads, with its licence and notice', () => {
+    const tables = loadTables();
+    assert.equal(tables.length, TABLES.length);
+    for (const t of tables) assert.ok(t.rows.length > 0 && t.columns.length > 1, t.info.file);
+    const dir = path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'data', 'parts');
+    assert.match(fs.readFileSync(path.join(dir, 'LICENSE'), 'utf8'), /Apache License/);
+    assert.match(fs.readFileSync(path.join(dir, 'NOTICE'), 'utf8'), /bd_warehouse/);
+  });
+
+  test('plain-words queries find the part and say how to model its seat', () => {
+    const insert = lookupParts('M3 heat-set insert').text;
+    assert.match(insert, /M3-0\.5-Short: McMaster-Carr: knurl ⌀ 4\.7, length 4\.3/);
+    assert.match(insert, /hole \(drill\) #21 \(⌀4\.04\)/);
+    assert.doesNotMatch(insert, /^- M30/m);
+    assert.match(lookupParts('608 bearing').text, /bore 8, outer ⌀ 22, width 7.*min shaft shoulder ⌀ 10/);
+    assert.match(lookupParts('8x22x7 bearing').text, /608/);
+    assert.match(lookupParts('6201').text, /6201: bore 12, outer ⌀ 32, width 10/);
+    assert.match(lookupParts('M4 nut trap').text, /iso4032: height 3\.2, across flats 7/);
+    assert.match(lookupParts('M5 socket head').text, /head ⌀ 8\.72, head height 5/);
+    assert.match(lookupParts('circlip 10').text, /groove ⌀ 9\.6.*groove width 1\.1/);
+    assert.match(lookupParts('M3').text, /normal ⌀ 3\.4/);
+    assert.match(lookupParts('o-ring gland').text, /Sizes: 1\.02, 1\.27/);
+    assert.match(lookupParts('a teapot').text, /No table matched/);
+  });
+
+  test('measured holes name the commonest bearing first', () => {
+    assert.match(holeStandard(22)!, /a 608\//);
+    assert.match(holeStandard(32)!, /a 6201\//);
   });
 });
 

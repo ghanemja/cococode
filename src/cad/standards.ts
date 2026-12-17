@@ -30,16 +30,55 @@ export const METRIC: MetricSize[] = [
   { d: 12, pitch: 1.75, tapDrill: 10.2, clearance: [13, 13.5, 14.5], socketHead: [18, 12], nut: [18, 10.8] },
 ];
 
-/** Deep groove ball bearings: name, bore, outside diameter, width. */
+/** Common deep groove ball bearings: designation, bore, outer diameter, width (ISO 15 boundary dimensions). */
 export const BEARINGS: [string, number, number, number][] = [
+  ['MR63', 3, 6, 2.5],
+  ['693', 3, 8, 4],
   ['623', 3, 10, 4],
+  ['604', 4, 12, 4],
+  ['624', 4, 13, 5],
+  ['634', 4, 16, 5],
+  ['MR85', 5, 8, 2.5],
+  ['MR105', 5, 10, 4],
   ['625', 5, 16, 5],
+  ['635', 5, 19, 6],
+  ['696', 6, 15, 5],
+  ['626', 6, 19, 6],
+  ['697', 7, 17, 5],
+  ['627', 7, 22, 7],
+  ['MR128', 8, 12, 3.5],
   ['688', 8, 16, 5],
+  ['698', 8, 19, 6],
   ['608', 8, 22, 7],
+  ['699', 9, 20, 6],
+  ['629', 9, 26, 8],
+  ['6800', 10, 19, 5],
+  ['6900', 10, 22, 6],
   ['6000', 10, 26, 8],
   ['6200', 10, 30, 9],
+  ['6300', 10, 35, 11],
+  ['6801', 12, 21, 5],
+  ['6901', 12, 24, 6],
   ['6001', 12, 28, 8],
   ['6201', 12, 32, 10],
+  ['6301', 12, 37, 12],
+  ['6802', 15, 24, 5],
+  ['6902', 15, 28, 7],
+  ['6002', 15, 32, 9],
+  ['6202', 15, 35, 11],
+  ['6302', 15, 42, 13],
+  ['6803', 17, 26, 5],
+  ['6903', 17, 30, 7],
+  ['6003', 17, 35, 10],
+  ['6203', 17, 40, 12],
+  ['6303', 17, 47, 14],
+  ['6804', 20, 32, 7],
+  ['6904', 20, 37, 9],
+  ['6004', 20, 42, 12],
+  ['6204', 20, 47, 14],
+  ['6304', 20, 52, 15],
+  ['6005', 25, 47, 12],
+  ['6205', 25, 52, 15],
 ];
 
 /** What a measured hole of diameter d (mm) most likely is, or undefined. */
@@ -54,10 +93,13 @@ export function holeStandard(d: number, tolerance = 0.08): string | undefined {
       if (near(c)) hits.push(`${label} clearance, ISO 273 ${fits[i]} (${c})`);
     });
   }
-  for (const [name, bore, od] of BEARINGS) {
-    if (near(od)) hits.push(`${name} bearing seat (OD ${od})`);
-    if (near(bore)) hits.push(`${name} bearing shaft (bore ${bore})`);
-  }
+  // Name the commonest bearings first: a ⌀22 seat is a 608 before it is a 627.
+  const common = ['608', '625', '688', '623', '6000', '6001', '6200', '6201', '6202', '6203', '6204', '6205', '6800', '6801', '6900'];
+  const rank = (n: string) => (common.includes(n) ? common.indexOf(n) : 99);
+  const seats = BEARINGS.filter((b) => near(b[2])).sort((a, b) => rank(a[0]) - rank(b[0])).map((b) => b[0]);
+  const shafts = BEARINGS.filter((b) => near(b[1])).sort((a, b) => rank(a[0]) - rank(b[0])).map((b) => b[0]);
+  if (seats.length) hits.push(`a ${seats.slice(0, 3).join('/')} bearing seat (OD ${BEARINGS.find((b) => b[0] === seats[0])![2]})`);
+  if (shafts.length) hits.push(`a ${shafts.slice(0, 3).join('/')} bearing shaft (bore ${BEARINGS.find((b) => b[0] === shafts[0])![1]})`);
   const half = Math.round(d * 2) / 2;
   const nominal = Math.abs(d - half) <= Math.min(tolerance, 0.05) ? `nominal ⌀${half}` : undefined;
   if (!hits.length) return nominal ? `likely ${nominal}` : undefined;
