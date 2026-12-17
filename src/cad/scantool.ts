@@ -3,6 +3,7 @@
  * (STL, OBJ, PLY, XYZ), finds the planes, cylinders and spheres it is made of, cuts sections,
  * and compares a rebuilt CAD model against it.
  */
+import { readFileSync } from 'node:fs';
 import type { Vec3 } from './kernel.ts';
 import { mergeMeshes, meshProperties, section, type Mesh } from './mesh.ts';
 import {
@@ -10,6 +11,7 @@ import {
   canonicalFrame,
   deviation,
   eulerXYZ,
+  featureDiff,
   fitPrimitives,
   icp,
   IDENTITY,
@@ -23,11 +25,15 @@ import {
   transformSamples,
   TriangleGrid,
   type Deviation,
+  type FeatureChange,
   type Loaded,
   type Primitive,
   type Rigid,
   type Samples,
+  type Surface,
 } from './scan.ts';
+import { paintField } from './overlay.ts';
+import { extractParams, languageOf } from './params.ts';
 import { holeStandard } from './standards.ts';
 import type { CadState } from './tools.ts';
 import { resolvePath, shortPath } from '../tools/fsutil.ts';
@@ -142,7 +148,8 @@ function deviationLines(label: string, d: Deviation): string[] {
   ];
   // Only regions big enough to matter: a stray sample is noise.
   for (const w of d.worst.filter((w) => w.share >= 0.002)) {
-    lines.push(`  - near ${vec(w.at, 1)}: ${fmt(w.deviation, 3)} mm off, the CAD ${w.side === 'missing' ? 'is missing material the scan has' : 'has material the scan does not'} (${fmt(w.share * 100, 1)}% of samples)`);
+    const size = w.size.map((x) => fmt(x, 1)).join(' x ');
+    lines.push(`  - ${fmt(w.deviation, 2)} mm off (peak ${fmt(w.peak, 2)}) over a ${size} mm region centred at ${vec(w.at, 1)}: the CAD ${w.side === 'missing' ? 'is missing material the scan has' : 'has material the scan does not'} (${fmt(w.share * 100, 1)}% of the surface)`);
   }
   return lines;
 }
@@ -320,8 +327,35 @@ export function meshAnalyzeTool(state: CadState): Tool<MeshAnalyzeInput> {
       lines.push(`Compared with ${otherName}, positions in the CAD's frame:`);
       lines.push(...deviationLines('Scan → CAD (is every part of the scan modelled?)', fromScan));
       lines.push(...deviationLines('CAD → scan (does the CAD add anything the scan lacks?)', fromCad));
+      // Name the changes as features, so the fix is a parameter, not a region.
+      const scanFit = fitPrimitives(transformSamples(samples, motion), { tolerance: input.tolerance });
+      const cadFit = fitPrimitives(cadSamples, { tolerance: input.tolerance });
+      const changes = featureDiff(scanFit.shapes, cadFit.shapes, tol).slice(0, 8);
+      if (changes.length) {
+        lines.push('Feature differences (scan vs CAD, from fitted holes, bosses and faces):');
+        const params = scriptParams(state);
+        for (const c of changes) lines.push(`  - ${c.text}${paramHint(c, params)}`);
+      }
       const verdict = Math.max(fromScan.p95, fromCad.p95) <= tol ? `Within ±${fmt(tol, 3)} mm on 95% of both surfaces.` : `Not yet within ±${fmt(tol, 3)} mm: fix the largest regions first.`;
       lines.push(verdict);
+      // Paint the deviation on the build in the live viewer: red where the CAD lacks material, blue where it has extra.
+      if (!input.against && state.last) {
+        const field = deviationField(state.last.meshes, scanSurface, inv);
+        const span = Math.max(tol * 3, Math.min(Math.max(fromCad.p95, fromScan.p95) * 1.5, fromCad.max, fromScan.max));
+        state.setOverlay({
+          label: 'deviation from the scan',
+          unit: 'mm',
+          values: field.values,
+          geometry: field.geometry,
+          min: -span,
+          max: span,
+          scale: 'diverging',
+          limit: tol,
+          note: `red: the scan has material the CAD lacks; blue: the CAD has extra. ±${fmt(tol, 3)} mm is within tolerance.`,
+          forBuild: state.last.meshes,
+        });
+        lines.push('The deviation is shown in colour on the part in the live view (/view).');
+      }
       return { content: lines.join('\n'), summary: `p95 ${fmt(Math.max(fromScan.p95, fromCad.p95), 3)} mm` };
     },
   };
@@ -359,4 +393,56 @@ function planeExtent(p: Primitive, s: Samples, tol: number): Primitive {
   }
   if (!Number.isFinite(lo[0]!)) return p;
   return { ...p, extent: [hi[0]! - lo[0]!, hi[1]! - lo[1]!] };
+}
+
+/**
+ * Signed distance from the CAD surface to the scan, on refined copies of the CAD meshes:
+ * positive where the scan lies outside the CAD (material missing from the CAD).
+ */
+function deviationField(meshes: Mesh[], scan: Surface, toScan: Rigid): { geometry: Float32Array[]; values: Float32Array[] } {
+  return paintField(meshes, (p) => {
+    const q = applyRigid(toScan, p);
+    const near = scan.nearest(q);
+    // A CAD point inside the scan surface means the CAD lacks material there (positive, red).
+    const d = (q[0] - near.point[0]) * near.normal[0] + (q[1] - near.point[1]) * near.normal[1] + (q[2] - near.point[2]) * near.normal[2];
+    return d < 0 ? near.distance : -near.distance;
+  });
+}
+
+/** The numeric parameters of the last build's script, with the values it was built with. */
+function scriptParams(state: CadState): { name: string; value: number }[] {
+  const last = state.last;
+  if (!last) return [];
+  try {
+    const text = readFileSync(last.script, 'utf8');
+    return extractParams(text, languageOf(last.script)).map((p) => {
+      const v = last.params?.[p.name];
+      return { name: p.name, value: typeof v === 'number' ? v : p.value };
+    });
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Name the script parameter that most likely sets a resized feature: one whose value is the
+ * CAD's diameter or radius (rounding of the tessellation allowed), with the value to set it to.
+ */
+function paramHint(c: FeatureChange, params: { name: string; value: number }[]): string {
+  if (c.kind === 'missing-in-cad' && c.scanValue !== undefined && c.text.includes(' hole ')) {
+    const std = holeStandard(c.scanValue);
+    return std ? ` It ${std}.` : '';
+  }
+  if (c.cadValue === undefined || c.scanValue === undefined) return '';
+  const close = (a: number, b: number) => Math.abs(a - b) <= Math.max(0.03, b * 0.004);
+  for (const p of params) {
+    for (const [k, word] of [[1, 'diameter'], [0.5, 'radius']] as const) {
+      if (!close(c.cadValue * k, p.value)) continue;
+      // Round to what a designer would type: 0.1 mm for a fit-free size, 0.01 when close to a tenth.
+      const want = c.scanValue * k;
+      const nice = Math.abs(want - Math.round(want * 10) / 10) < 0.03 ? Math.round(want * 10) / 10 : Math.round(want * 100) / 100;
+      return ` Likely the ${word} parameter ${p.name} = ${fmt(p.value, 3)}; try ${p.name} = ${fmt(nice, 3)}.`;
+    }
+  }
+  return '';
 }

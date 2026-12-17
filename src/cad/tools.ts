@@ -15,6 +15,7 @@ import { renderPreview, type ViewName } from './render.ts';
 import { formatChecks, parseSpec, runChecks } from './spec.ts';
 import { threeMf } from './threemf.ts';
 import { meshAnalyzeTool } from './scantool.ts';
+import type { Overlay } from './overlay.ts';
 
 const fmt = (n: number | undefined, digits = 2): string =>
   n === undefined || !Number.isFinite(n) ? '?' : Number.isInteger(n) ? String(n) : n.toFixed(digits).replace(/\.?0+$/, '');
@@ -66,6 +67,26 @@ export class CadState {
   /** The spec the last CadCheck used, so the live viewer can re-run the checks. */
   spec?: string;
   private readonly listeners = new Set<(last: LastBuild) => void>();
+  /** A field painted on the last build in the live viewer (stress, deviation, interference). */
+  overlay?: Overlay;
+  private readonly overlayListeners = new Set<(overlay: Overlay | undefined) => void>();
+
+  /** Show a field on the current build in the live viewer. Cleared when the part is rebuilt. */
+  setOverlay(overlay: Overlay | undefined): void {
+    this.overlay = overlay;
+    for (const fn of this.overlayListeners) {
+      try {
+        fn(overlay);
+      } catch {
+        // a listener must not break a tool
+      }
+    }
+  }
+
+  onOverlay(fn: (overlay: Overlay | undefined) => void): () => void {
+    this.overlayListeners.add(fn);
+    return () => this.overlayListeners.delete(fn);
+  }
 
   /** Called after every successful build. Returns a function that removes the listener. */
   onBuild(fn: (last: LastBuild) => void): () => void {
@@ -75,6 +96,7 @@ export class CadState {
 
   setLast(last: LastBuild): void {
     this.last = last;
+    if (this.overlay && this.overlay.forBuild !== last.meshes) this.setOverlay(undefined);
     writeBuildRecord(last);
     for (const fn of this.listeners) {
       try {

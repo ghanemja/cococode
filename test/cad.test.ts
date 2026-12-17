@@ -15,6 +15,7 @@ import { meshFromStl, meshProperties, overhangs, section, wallThickness, type Me
 import { applyParams, extractParams } from '../src/cad/params.ts';
 import { renderPreview } from '../src/cad/render.ts';
 import { LiveViewer, type ViewerState } from '../src/cad/viewer.ts';
+import { paintField } from '../src/cad/overlay.ts';
 import { formatChecks, runChecks } from '../src/cad/spec.ts';
 import { CadState, cadTools, describe as describeShape, kernelFromScript } from '../src/cad/tools.ts';
 import { SessionState } from '../src/session/state.ts';
@@ -574,6 +575,24 @@ process.stdout.write('\\n@@COCO_CAD_REPORT@@\\n' + JSON.stringify({ ok: true, ke
       const sliced = await call('/api/slice', { method: 'POST' });
       assert.ok([200, 404].includes(sliced.status), 'opens the slicer, or says none was found');
       assert.ok(fs.existsSync(path.join(dir, '.coco', 'cad', 'part', 'part.3mf')));
+    } finally {
+      viewer.close();
+    }
+  });
+
+  test('serves a colour map on refined geometry, and drops it when the part is rebuilt', async () => {
+    const { state, viewer, call } = await setup();
+    try {
+      assert.equal(await (await call('/api/overlay')).json(), null);
+      const painted = paintField(state.last!.meshes, (p) => p[0]);
+      state.setOverlay({ label: 'x', unit: 'mm', values: painted.values, geometry: painted.geometry, min: 0, max: 20, scale: 'sequential', forBuild: state.last!.meshes });
+      const o = (await (await call('/api/overlay')).json()) as { label: string; bodies: { values: string; geometry: string }[] };
+      assert.equal(o.label, 'x');
+      const g = Buffer.from(o.bodies[0]!.geometry, 'base64'), v = Buffer.from(o.bodies[0]!.values, 'base64');
+      assert.equal(g.length, v.length * 3);
+      assert.ok(g.length / 36 > 12, 'more triangles than the 12 of the box');
+      await call('/api/rebuild', { method: 'POST', body: JSON.stringify({ values: { w: 30 } }) });
+      assert.equal(await (await call('/api/overlay')).json(), null, 'a rebuild drops the stale map');
     } finally {
       viewer.close();
     }

@@ -704,7 +704,7 @@ export interface Deviation {
   within: number;
   tolerance: number;
   /** Where the error is largest, grouped by position. */
-  worst: { at: Vec3; deviation: number; side: 'missing' | 'extra'; share: number }[];
+  worst: { at: Vec3; deviation: number; peak: number; size: Vec3; side: 'missing' | 'extra'; share: number }[];
 }
 
 /**
@@ -738,23 +738,59 @@ export function deviation(a: Samples, b: Surface, tolerance: number, move: Rigid
     }
     diag = norm(sub(hi, lo));
   }
-  const cell = Math.max(diag / 12, 1e-6);
-  const groups = new Map<string, number[]>();
+  // Connected regions of out-of-tolerance points with the same sign: points are bucketed in
+  // small cells and touching cells joined, so a ring around a boss is one region, not five.
+  const cell = Math.max(diag / 40, 1e-6);
+  const cells = new Map<string, number[]>();
+  const cellKey = (p: Vec3, sign: string, dx = 0, dy = 0, dz = 0) =>
+    `${Math.floor(p[0] / cell) + dx},${Math.floor(p[1] / cell) + dy},${Math.floor(p[2] / cell) + dz},${sign}`;
   for (const i of out) {
-    const p = at[i]!;
-    const key = `${Math.floor(p[0] / cell)},${Math.floor(p[1] / cell)},${Math.floor(p[2] / cell)},${signed[i]! > 0 ? '+' : '-'}`;
-    const g = groups.get(key);
+    const key = cellKey(at[i]!, signed[i]! > 0 ? '+' : '-');
+    const g = cells.get(key);
     if (g) g.push(i);
-    else groups.set(key, [i]);
+    else cells.set(key, [i]);
   }
+  const parent = new Map<string, string>();
+  const find = (k: string): string => {
+    let r = k;
+    while (parent.get(r) !== r) r = parent.get(r)!;
+    parent.set(k, r);
+    return r;
+  };
+  for (const k of cells.keys()) parent.set(k, k);
+  for (const [k, members] of cells) {
+    const p = at[members[0]!]!, sign = k.endsWith('+') ? '+' : '-';
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+      const nk = cellKey(p, sign, dx, dy, dz);
+      if (nk !== k && cells.has(nk)) parent.set(find(nk), find(k));
+    }
+  }
+  const groups = new Map<string, number[]>();
+  for (const [k, members] of cells) {
+    const r = find(k);
+    const g = groups.get(r);
+    if (g) g.push(...members);
+    else groups.set(r, [...members]);
+  }
+  // Rank by how much the region matters: its area times how far off it is.
   const worst = [...groups.values()]
-    .sort((x, y) => y.length - x.length)
+    .map((g) => ({ g, weight: g.reduce((s, i) => s + d[i]!, 0) }))
+    .sort((x, y) => y.weight - x.weight)
     .slice(0, 5)
-    .map((g) => {
+    .map(({ g }) => {
       const c: Vec3 = [0, 0, 0];
-      for (const i of g) for (let k = 0; k < 3; k++) c[k]! += at[i]![k]! / g.length;
+      const lo: Vec3 = [Infinity, Infinity, Infinity], hi: Vec3 = [-Infinity, -Infinity, -Infinity];
+      let peak = 0;
+      for (const i of g) {
+        for (let k = 0; k < 3; k++) {
+          c[k]! += at[i]![k]! / g.length;
+          lo[k] = Math.min(lo[k]!, at[i]![k]!);
+          hi[k] = Math.max(hi[k]!, at[i]![k]!);
+        }
+        peak = Math.max(peak, d[i]!);
+      }
       const dev = g.reduce((s, i) => s + d[i]!, 0) / g.length;
-      return { at: c, deviation: dev, side: signed[g[0]!]! > 0 ? ('missing' as const) : ('extra' as const), share: g.length / n };
+      return { at: c, deviation: dev, peak, size: sub(hi, lo), side: signed[g[0]!]! > 0 ? ('missing' as const) : ('extra' as const), share: g.length / n };
     });
   return { samples: n, mean, rms, p95: sorted[Math.min(n - 1, Math.floor(n * 0.95))]!, max: sorted[n - 1]!, within, tolerance, worst };
 }
@@ -1220,4 +1256,85 @@ export function eulerXYZ(m: Rigid): Vec3 {
   const x = Math.atan2(r[7]!, r[8]!);
   const z = Math.atan2(r[3]!, r[0]!);
   return [x, y, z].map((a) => (a * 180) / Math.PI) as Vec3;
+}
+
+// ---------------------------------------------------------------------- feature diff
+
+export interface FeatureChange {
+  kind: 'resized' | 'moved' | 'missing-in-cad' | 'extra-in-cad' | 'face-offset';
+  text: string;
+  /** How much it matters, in mm: used to put the biggest change first. */
+  size: number;
+  /** For a resized feature: its diameter in the CAD and in the scan, to find the parameter behind it. */
+  cadValue?: number;
+  scanValue?: number;
+}
+
+function lineDistance(p: Vec3, a: Vec3, dir: Vec3): number {
+  const v = sub(p, a);
+  const t = dot(v, dir);
+  return norm(sub(v, [dir[0] * t, dir[1] * t, dir[2] * t]));
+}
+
+/**
+ * What changed between the features of a scan and of a CAD model in the same frame: holes and
+ * bosses that are bigger, smaller, moved or absent, and faces that sit at another height.
+ * Speaks in features ("boss ⌀18.0 in the scan, ⌀17.0 in the CAD"), so the fix is obvious.
+ */
+export function featureDiff(scan: Primitive[], cad: Primitive[], tol: number): FeatureChange[] {
+  const out: FeatureChange[] = [];
+  const f = (x: number) => String(Math.round(x * 100) / 100);
+  const at = (p: Vec3) => `(${p.map((x) => f(Math.round(x * 10) / 10)).join(', ')})`;
+  const axisName = (a: Vec3) => {
+    const k = [0, 1, 2].find((i) => Math.abs(a[i]!) > 0.995);
+    return k === undefined ? 'a slanted axis' : `${'xyz'[k]}`;
+  };
+  const sc = scan.filter((p): p is Extract<Primitive, { type: 'cylinder' }> => p.type === 'cylinder');
+  const cc = cad.filter((p): p is Extract<Primitive, { type: 'cylinder' }> => p.type === 'cylinder');
+  const used = new Set<number>();
+  for (const s of sc) {
+    let best = -1, bestD = Infinity;
+    cc.forEach((c, j) => {
+      if (used.has(j) || c.hole !== s.hole || Math.abs(dot(c.axis, s.axis)) < 0.99) return;
+      const d = lineDistance(c.point, s.point, s.axis);
+      if (d < Math.max(s.radius, c.radius) * 0.6 && d < bestD) {
+        bestD = d;
+        best = j;
+      }
+    });
+    const what = s.hole ? 'hole' : 'boss';
+    if (best < 0) {
+      out.push({ kind: 'missing-in-cad', size: 2 * s.radius, text: `The scan has a ⌀${f(2 * s.radius)} ${what} along ${axisName(s.axis)} at ${at(s.point)} that the CAD does not.`, scanValue: 2 * s.radius });
+      continue;
+    }
+    used.add(best);
+    const c = cc[best]!;
+    const dd = 2 * (s.radius - c.radius);
+    if (Math.abs(dd) > tol) out.push({ kind: 'resized', size: Math.abs(dd), text: `${what[0]!.toUpperCase()}${what.slice(1)} at ${at(c.point)}: ⌀${f(2 * s.radius)} in the scan, ⌀${f(2 * c.radius)} in the CAD: the CAD's is ${f(Math.abs(dd))} mm too ${dd > 0 ? 'small' : 'large'}.`, cadValue: 2 * c.radius, scanValue: 2 * s.radius });
+    if (bestD > tol) out.push({ kind: 'moved', size: bestD, text: `${what[0]!.toUpperCase()}${what.slice(1)} ⌀${f(2 * c.radius)}: the CAD has it ${f(bestD)} mm from where the scan has it (scan ${at(s.point)}, CAD ${at(c.point)}).` });
+  }
+  cc.forEach((c, j) => {
+    if (!used.has(j)) out.push({ kind: 'extra-in-cad', size: 2 * c.radius, text: `The CAD has a ⌀${f(2 * c.radius)} ${c.hole ? 'hole' : 'boss'} along ${axisName(c.axis)} at ${at(c.point)} that the scan does not.` });
+  });
+  // Faces at another height: parallel planes facing the same way, near each other, offset more than tol.
+  const sp = scan.filter((p): p is Extract<Primitive, { type: 'plane' }> => p.type === 'plane');
+  const cp = cad.filter((p): p is Extract<Primitive, { type: 'plane' }> => p.type === 'plane');
+  for (const c of cp) {
+    let best: (typeof sp)[number] | undefined, bestD = Infinity;
+    for (const s of sp) {
+      if (dot(s.normal, c.normal) < 0.995) continue;
+      const d = dot(sub(s.centre, c.centre), c.normal);
+      // Same face only if its centre is close in the plane too.
+      const lateral = norm(sub(sub(s.centre, c.centre), [c.normal[0] * d, c.normal[1] * d, c.normal[2] * d]));
+      if (lateral > Math.max(...c.extent, 1) * 0.5) continue;
+      if (Math.abs(d) < Math.abs(bestD)) {
+        bestD = d;
+        best = s;
+      }
+    }
+    if (best && Math.abs(bestD) > tol && Math.abs(bestD) < Math.max(...c.extent, 1) * 0.25) {
+      out.push({ kind: 'face-offset', size: Math.abs(bestD), text: `The face facing ${axisName(c.normal) === 'a slanted axis' ? 'a slanted direction' : `${c.normal[[0, 1, 2].find((i) => Math.abs(c.normal[i]!) > 0.995)!]! > 0 ? '+' : '-'}${axisName(c.normal)}`} at ${at(c.centre)} is ${f(Math.abs(bestD))} mm ${bestD > 0 ? 'further out' : 'further in'} on the scan.` });
+    }
+  }
+  return out.sort((a, b) => b.size - a.size);
 }

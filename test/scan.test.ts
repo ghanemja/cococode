@@ -13,6 +13,7 @@ import {
   bestRigid,
   closestOnTriangle,
   deviation,
+  featureDiff,
   fitPrimitives,
   icp,
   loadScan,
@@ -27,6 +28,7 @@ import {
 } from '../src/cad/scan.ts';
 import { meshAnalyzeTool } from '../src/cad/scantool.ts';
 import { holeStandard } from '../src/cad/standards.ts';
+import { paintField, refineTriangles } from '../src/cad/overlay.ts';
 import { CadState } from '../src/cad/tools.ts';
 import type { Vec3 } from '../src/cad/kernel.ts';
 import { makeContext, tempProject } from './helpers.ts';
@@ -52,6 +54,18 @@ function cylinder(cx: number, cy: number, r: number, z0: number, z1: number, n =
     out.push(p0[0]!, p0[1]!, z0, p1[0]!, p1[1]!, z1, p0[0]!, p0[1]!, z1);
     out.push(cx, cy, z1, p0[0]!, p0[1]!, z1, p1[0]!, p1[1]!, z1);
     out.push(cx, cy, z0, p1[0]!, p1[1]!, z0, p0[0]!, p0[1]!, z0);
+  }
+  return out;
+}
+
+/** The wall of a hole along z: a cylinder whose normals point in, towards the axis. */
+function hole(cx: number, cy: number, r: number, z0: number, z1: number, n = 64): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const a = (2 * Math.PI * i) / n, b = (2 * Math.PI * (i + 1)) / n;
+    const p0 = [cx + r * Math.cos(a), cy + r * Math.sin(a)], p1 = [cx + r * Math.cos(b), cy + r * Math.sin(b)];
+    out.push(p0[0]!, p0[1]!, z0, p1[0]!, p1[1]!, z1, p1[0]!, p1[1]!, z0);
+    out.push(p0[0]!, p0[1]!, z0, p0[0]!, p0[1]!, z1, p1[0]!, p1[1]!, z1);
   }
   return out;
 }
@@ -215,6 +229,50 @@ describe('alignment and deviation', () => {
     assert.match(out, /Within ±0\.1 mm on 95% of both surfaces/);
     const none = await tool.execute({ what: 'compare', path: 'scan.stl' }, ctx);
     assert.match(String(none.content), /Nothing to compare with/);
+  });
+});
+
+describe('naming what changed', () => {
+  test('a ring around a boss is one region, ranked above smaller ones', () => {
+    const scan = mesh([...box(0, 0, 0, 60, 40, 8), ...cylinder(30, 20, 9, 8, 20)]);
+    const cad = mesh([...box(0, 0, 0, 60, 40, 8), ...cylinder(30, 20, 8.5, 8, 20)]);
+    const dev = deviation(sampleMesh(scan, 12000), new TriangleGrid(cad), 0.2);
+    const top = dev.worst[0]!;
+    assert.equal(top.side, 'missing');
+    assert.ok(top.size[0] > 15 && top.size[1] > 15, `one ring region: ${top.size}`);
+    assert.ok(Math.abs(top.deviation - 0.5) < 0.1, `deviation ${top.deviation}`);
+  });
+
+  test('feature diff names a resized boss and a missing hole', () => {
+    const scanFit = fitPrimitives(sampleMesh(mesh([...box(0, 0, 0, 60, 40, 8), ...cylinder(30, 20, 9, 8, 20), ...hole(50, 30, 1.7, 0, 8)]), 30000));
+    const cadFit = fitPrimitives(sampleMesh(mesh([...box(0, 0, 0, 60, 40, 8), ...cylinder(30, 20, 8.5, 8, 20)]), 30000));
+    const changes = featureDiff(scanFit.shapes, cadFit.shapes, 0.2);
+    const resized = changes.find((c) => c.kind === 'resized');
+    assert.ok(resized, changes.map((c) => c.text).join('\n'));
+    // 96-facet cylinders measure a hair under their nominal size.
+    assert.match(resized.text, /⌀(18|17\.99) in the scan, ⌀(17|16\.99) in the CAD: the CAD's is 1 mm too small/);
+    assert.ok(changes.some((c) => c.kind === 'missing-in-cad' && /⌀3\.4 hole along z/.test(c.text)), changes.map((c) => c.text).join('\n'));
+    assert.equal(featureDiff(cadFit.shapes, cadFit.shapes, 0.2).length, 0);
+  });
+
+  test('overlay geometry is refined so colours follow features, not slivers', () => {
+    const tris = Float32Array.from(box(0, 0, 0, 60, 40, 8));
+    const fine = refineTriangles(tris, 2);
+    let area = 0, longest = 0;
+    for (let t = 0; t < fine.length / 9; t++) {
+      const p = (k: number) => [fine[t * 9 + k * 3]!, fine[t * 9 + k * 3 + 1]!, fine[t * 9 + k * 3 + 2]!];
+      const [a, b, c] = [p(0), p(1), p(2)];
+      const u = b.map((x, i) => x - a[i]!), v = c.map((x, i) => x - a[i]!);
+      area += Math.hypot(u[1]! * v[2]! - u[2]! * v[1]!, u[2]! * v[0]! - u[0]! * v[2]!, u[0]! * v[1]! - u[1]! * v[0]!) / 2;
+      for (const [x, y] of [[a, b], [b, c], [c, a]] as const) longest = Math.max(longest, Math.hypot(x[0]! - y[0]!, x[1]! - y[1]!, x[2]! - y[2]!));
+    }
+    assert.ok(longest <= 2 + 1e-9, `longest edge ${longest}`);
+    assert.ok(Math.abs(area - 2 * (60 * 40 + 60 * 8 + 40 * 8)) < 1e-3, `area ${area}`);
+    // The cap keeps big parts light: the edge limit grows instead.
+    assert.ok(refineTriangles(tris, 0.01, 5000).length / 9 <= 5000);
+    const painted = paintField([{ tris }], (p) => p[0]);
+    assert.equal(painted.values[0]!.length * 3, painted.geometry[0]!.length);
+    assert.equal(painted.values[0]![0], painted.geometry[0]![0]);
   });
 });
 

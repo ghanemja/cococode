@@ -37,6 +37,10 @@ export interface ViewerState {
   slicer: string | null;
 }
 
+function b64(a: Float32Array): string {
+  return Buffer.from(a.buffer, a.byteOffset, a.byteLength).toString('base64');
+}
+
 export class LiveViewer {
   private state: CadState;
   private readonly root: string;
@@ -87,7 +91,7 @@ export class LiveViewer {
     server.unref();
     this.server = server;
     this.port = (server.address() as AddressInfo).port;
-    this.unsubscribe = this.state.onBuild(() => this.broadcast());
+    this.unsubscribe = this.follow(this.state);
     this.heartbeat = setInterval(() => {
       for (const c of this.clients) c.write(': ping\n\n');
     }, 20_000).unref();
@@ -98,7 +102,42 @@ export class LiveViewer {
   retarget(state: CadState): void {
     this.unsubscribe?.();
     this.state = state;
-    this.unsubscribe = state.onBuild(() => this.broadcast());
+    this.unsubscribe = this.follow(state);
+  }
+
+  /** Listen to builds and overlays of a CadState; returns the function that stops listening. */
+  private follow(state: CadState): () => void {
+    const offBuild = state.onBuild(() => this.broadcast());
+    const offOverlay = state.onOverlay(() => {
+      for (const c of this.clients) c.write(`event: overlay\ndata: ${this.seq}\n\n`);
+    });
+    return () => {
+      offBuild();
+      offOverlay();
+    };
+  }
+
+  /** The overlay as JSON: values base64-encoded Float32 per body, aligned with the STL files the page loads. */
+  overlayJson(): object | null {
+    const o = this.state.overlay;
+    const last = this.state.last;
+    if (!o || !last || o.forBuild !== last.meshes) return null;
+    return {
+      label: o.label,
+      unit: o.unit,
+      min: o.min,
+      max: o.max,
+      scale: o.scale,
+      limit: o.limit ?? null,
+      note: o.note ?? null,
+      bodies: last.meshes.map((m, i) => {
+        const v = o.values[i];
+        const g = o.geometry?.[i];
+        if (!v) return null;
+        if (g) return g.length === v.length * 3 ? { values: b64(v), geometry: b64(g) } : null;
+        return v.length === m.count * 3 ? { values: b64(v) } : null;
+      }),
+    };
   }
 
   close(): void {
@@ -189,6 +228,7 @@ export class LiveViewer {
       return;
     }
     if (route === 'GET /api/state') return json(200, this.snapshot());
+    if (route === 'GET /api/overlay') return json(200, this.overlayJson());
     if (route === 'GET /api/events') {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
       res.write(`event: hello\ndata: ${this.seq}\n\n`);
@@ -313,6 +353,9 @@ const PAGE = String.raw`<!DOCTYPE html>
   .row { display:flex; flex-wrap:wrap; gap:6px; }
   .muted { color:var(--dim); }
   .banner { padding:8px 10px; border-radius:8px; background:#2a2015; color:var(--warn); border:1px solid #4a3a1c; margin-bottom:10px; }
+  #ovBar { height:12px; border-radius:6px; position:relative; margin:6px 0 2px; }
+  #ovBar .lim { position:absolute; top:-3px; bottom:-3px; width:2px; background:#fff; }
+  .ovscale { display:flex; justify-content:space-between; font-size:12px; color:var(--dim); }
   #empty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--dim); font-size:15px; }
 </style>
 </head>
@@ -327,6 +370,8 @@ const PAGE = String.raw`<!DOCTYPE html>
   </div>
   <aside>
     <div id="banner"></div>
+    <div id="overlayBox" hidden><h2 id="ovTitle"></h2><div id="ovBar"></div><div id="ovScale" class="ovscale"></div><div id="ovNote" class="muted"></div>
+      <label class="muted"><input type="checkbox" id="ovOn" checked> Show colours</label></div>
     <h2>Part</h2><div class="kv" id="props"></div>
     <div id="checksBox" hidden><h2>Checks <span class="muted" id="specName"></span></h2><div id="checks"></div></div>
     <h2>Parameters</h2><div id="params" class="muted">None found. Top-level numbers in the script (w = 60) become sliders.</div>
@@ -394,17 +439,19 @@ var canvas = $("c"), gl = canvas.getContext("webgl", { antialias: true });
 function shader(type, src) { var s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; }
 function program(vs, fs) { var p = gl.createProgram(); gl.attachShader(p, shader(gl.VERTEX_SHADER, vs)); gl.attachShader(p, shader(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(p); return p; }
 var shade = program(
-  "attribute vec3 p; attribute vec3 n; uniform mat4 m; varying vec3 vn; varying vec3 vp; void main(){ vn=n; vp=p; gl_Position=m*vec4(p,1.0); }",
-  "precision mediump float; varying vec3 vn; varying vec3 vp; uniform vec3 col; uniform vec3 eye;" +
-  "void main(){ vec3 n=normalize(vn); vec3 v=normalize(eye-vp); if(dot(n,v)<0.0) n=-n;" +
+  "attribute vec3 p; attribute vec3 n; attribute float s; uniform mat4 m; varying vec3 vn; varying vec3 vp; varying float vs; void main(){ vn=n; vp=p; vs=s; gl_Position=m*vec4(p,1.0); }",
+  "precision mediump float; varying vec3 vn; varying vec3 vp; varying float vs; uniform vec3 col; uniform vec3 eye; uniform float ov; uniform float div;" +
+  "vec3 ramp(float t){ t=clamp(t,0.0,1.0); if(div>0.5){ return t<0.5 ? mix(vec3(0.17,0.38,0.85),vec3(0.93,0.93,0.93),t*2.0) : mix(vec3(0.93,0.93,0.93),vec3(0.86,0.16,0.16),t*2.0-1.0); }" +
+  " return t<0.25 ? mix(vec3(0.15,0.25,0.85),vec3(0.1,0.7,0.9),t*4.0) : t<0.5 ? mix(vec3(0.1,0.7,0.9),vec3(0.3,0.85,0.35),t*4.0-1.0) : t<0.75 ? mix(vec3(0.3,0.85,0.35),vec3(0.98,0.8,0.15),t*4.0-2.0) : mix(vec3(0.98,0.8,0.15),vec3(0.9,0.15,0.12),t*4.0-3.0); }" +
+  "void main(){ vec3 n=normalize(vn); vec3 v=normalize(eye-vp); if(dot(n,v)<0.0) n=-n; vec3 col=ov>0.5 ? ramp(vs) : col;" +
   " vec3 l1=normalize(vec3(0.5,-0.6,0.8)); vec3 l2=normalize(vec3(-0.6,0.4,0.3));" +
   " float d=max(dot(n,l1),0.0)*0.75+max(dot(n,l2),0.0)*0.25; float hemi=0.5+0.5*n.z;" +
   " float spec=pow(max(dot(reflect(-l1,n),v),0.0),40.0)*0.25;" +
-  " gl_FragColor=vec4(col*(0.28+0.12*hemi+0.7*d)+spec,1.0); }");
+  " gl_FragColor=vec4(col*(ov>0.5 ? (0.55+0.45*d) : (0.28+0.12*hemi+0.7*d))+spec*(ov>0.5?0.4:1.0),1.0); }");
 var flat = program("attribute vec3 p; uniform mat4 m; void main(){ gl_Position=m*vec4(p,1.0); gl_Position.z-=0.0006*gl_Position.w; }",
   "precision mediump float; uniform vec4 col; void main(){ gl_FragColor=col; }");
 var COLORS = [[0.36,0.62,0.95],[0.95,0.62,0.30],[0.45,0.80,0.55],[0.85,0.45,0.75],[0.95,0.85,0.40]];
-var meshes = [], grid = null, showEdges = true;
+var meshes = [], grid = null, showEdges = true, overlay = null, showOverlay = true;
 var cam = { yaw: -0.9, pitch: 0.55, dist: 200, target: [0,0,0], fitted: false, diag: 0 };
 
 function buffer(data) { var b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); return b; }
@@ -437,14 +484,19 @@ function draw() {
   gl.useProgram(shade);
   gl.uniformMatrix4fv(gl.getUniformLocation(shade, "m"), false, mvp);
   gl.uniform3fv(gl.getUniformLocation(shade, "eye"), eye);
-  var ap = gl.getAttribLocation(shade, "p"), an = gl.getAttribLocation(shade, "n");
+  var ap = gl.getAttribLocation(shade, "p"), an = gl.getAttribLocation(shade, "n"), as = gl.getAttribLocation(shade, "s");
+  gl.uniform1f(gl.getUniformLocation(shade, "div"), overlay && overlay.scale === "diverging" ? 1 : 0);
   meshes.forEach(function (m, i) {
     gl.uniform3fv(gl.getUniformLocation(shade, "col"), COLORS[i % COLORS.length]);
-    gl.bindBuffer(gl.ARRAY_BUFFER, m.pos); gl.enableVertexAttribArray(ap); gl.vertexAttribPointer(ap, 3, gl.FLOAT, false, 0, 0);
-    gl.bindBuffer(gl.ARRAY_BUFFER, m.nor); gl.enableVertexAttribArray(an); gl.vertexAttribPointer(an, 3, gl.FLOAT, false, 0, 0);
-    gl.drawArrays(gl.TRIANGLES, 0, m.count);
+    var src = showOverlay && overlay && m.ov ? m.ov : m, sc = showOverlay && overlay ? (m.ov ? m.ov.scalar : m.scalar) : null;
+    gl.uniform1f(gl.getUniformLocation(shade, "ov"), sc ? 1 : 0);
+    if (sc) { gl.bindBuffer(gl.ARRAY_BUFFER, sc); gl.enableVertexAttribArray(as); gl.vertexAttribPointer(as, 1, gl.FLOAT, false, 0, 0); }
+    else { gl.disableVertexAttribArray(as); gl.vertexAttrib1f(as, 0); }
+    gl.bindBuffer(gl.ARRAY_BUFFER, src.pos); gl.enableVertexAttribArray(ap); gl.vertexAttribPointer(ap, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, src.nor); gl.enableVertexAttribArray(an); gl.vertexAttribPointer(an, 3, gl.FLOAT, false, 0, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, src.count);
   });
-  gl.disableVertexAttribArray(an);
+  gl.disableVertexAttribArray(an); gl.disableVertexAttribArray(as);
   if (showEdges) { gl.useProgram(flat); gl.uniform4fv(gl.getUniformLocation(flat, "col"), [0.05,0.06,0.08,1]);
     var lp = gl.getAttribLocation(flat, "p");
     meshes.forEach(function (m) { gl.bindBuffer(gl.ARRAY_BUFFER, m.lines); gl.enableVertexAttribArray(lp); gl.vertexAttribPointer(lp, 3, gl.FLOAT, false, 0, 0); gl.drawArrays(gl.LINES, 0, m.nLines); }); }
@@ -553,13 +605,50 @@ function load(resetValues) {
       // Keep the user's view while the part changes a little; frame it again when its size changes a lot.
       var grew = bb && cam.diag && Math.abs(diagonal(bb) / cam.diag - 1) > 0.2;
       if (!cam.fitted || firstOrNew || grew) { fit(); cam.fitted = true; }
-      renderPanel(); renderParams(); draw();
+      renderPanel(); renderParams(); draw(); loadOverlay();
       status((s.by === "viewer" ? "rebuilt" : "built") + " in " + (s.elapsedMs < 1000 ? Math.max(1, Math.round(s.elapsedMs)) + " ms" : fmt(s.elapsedMs / 1000, 1) + " s"));
     });
   });
 }
 
+// Colour map from a tool (stress, deviation, interference): values per triangle corner, on the
+// body's own mesh or on finer triangles sent with them, normalised here.
+function floats(b64) {
+  var bin = atob(b64), bytes = new Uint8Array(bin.length);
+  for (var k = 0; k < bin.length; k++) bytes[k] = bin.charCodeAt(k);
+  return new Float32Array(bytes.buffer);
+}
+function loadOverlay() {
+  return fetch(api("/api/overlay")).then(function (r) { return r.json(); }).then(function (o) {
+    overlay = o;
+    meshes.forEach(function (m, i) {
+      m.scalar = null; m.ov = null;
+      var b = o && o.bodies[i];
+      if (!b) return;
+      var v = floats(b.values), t = new Float32Array(v.length), span = (o.max - o.min) || 1;
+      for (var j = 0; j < v.length; j++) t[j] = (v[j] - o.min) / span;
+      if (b.geometry) { var g = buildMesh(floats(b.geometry)); m.ov = { pos: buffer(g.pos), nor: buffer(g.nor), count: g.count, scalar: buffer(t) }; }
+      else if (t.length === m.count) m.scalar = buffer(t);
+    });
+    renderOverlay(); draw();
+  });
+}
+function renderOverlay() {
+  var o = overlay;
+  $("overlayBox").hidden = !o;
+  if (!o) return;
+  $("ovTitle").textContent = o.label + " (" + o.unit + ")";
+  $("ovBar").style.background = o.scale === "diverging" ? "linear-gradient(90deg,#2b61d9,#eeeeee,#db2929)" : "linear-gradient(90deg,#2640d9,#1ab3e6,#4dd959,#facc26,#e6261f)";
+  var lim = "";
+  if (o.limit !== null && o.limit > o.min && o.limit < o.max) lim = '<div class="lim" style="left:' + (100 * (o.limit - o.min) / (o.max - o.min)) + '%" title="limit ' + fmt(o.limit, 3) + '"></div>';
+  $("ovBar").innerHTML = lim;
+  $("ovScale").innerHTML = "<span>" + fmt(o.min, 3) + "</span><span>" + fmt((o.min + o.max) / 2, 3) + "</span><span>" + fmt(o.max, 3) + "</span>";
+  $("ovNote").textContent = o.note || "";
+}
+$("ovOn").addEventListener("change", function () { showOverlay = $("ovOn").checked; draw(); });
+
 var es = new EventSource(api("/api/events"));
+es.addEventListener("overlay", function () { loadOverlay(); });
 es.addEventListener("hello", function () { load(); });
 es.addEventListener("build", function () { load(); });
 es.onerror = function () { status("disconnected: is the session still running?", "err"); };
