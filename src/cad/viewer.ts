@@ -202,7 +202,12 @@ export class LiveViewer {
     let checks: CheckResult[] | null = null;
     if (this.state.spec) {
       try {
-        checks = runChecks(parseSpec(fs.readFileSync(this.state.spec, 'utf8')), { bodies: last.report.bodies, meshes: last.meshes, caps: last.kernel.caps, kernel: last.kernel.label });
+        // The slow checks (FEA, shape alignment) are not re-run on every slider move: CadCheck runs them.
+        const spec = parseSpec(fs.readFileSync(this.state.spec, 'utf8'));
+        const slow = (['strength', 'reference'] as const).filter((k) => spec[k]);
+        for (const k of slow) delete spec[k];
+        checks = runChecks(spec, { bodies: last.report.bodies, meshes: last.meshes, caps: last.kernel.caps, kernel: last.kernel.label, baseDir: path.dirname(this.state.spec) });
+        for (const k of slow) checks.push({ name: k, status: 'skip', detail: 'not re-run live; the agent re-runs it with CadCheck' });
       } catch (err) {
         checks = [{ name: 'spec', status: 'fail', detail: (err as Error).message }];
       }

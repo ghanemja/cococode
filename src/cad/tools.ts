@@ -554,7 +554,8 @@ export function cadCheckTool(state: CadState): Tool<CadCheckInput> {
   return {
     name: 'CadCheck',
     description:
-      'Check the last build against a part spec (a JSON file): size, volume, number of bodies, holes, and for 3D printing the bed size, thinnest wall and overhangs; for machining, exact solids and STEP output. ' +
+      'Check the last build against a part spec (a JSON file): size, volume, number of bodies, holes (with bolt-pattern spacing), and for 3D printing the bed size, thinnest wall and overhangs; for machining, exact solids and STEP output. ' +
+      'Also strength (FEA: fixed and loaded faces, material, minimum safety factor, max deflection), assembly (no interference, minimum clearance), mass (grams, CoG bounds, materials per body), balance (CoG as % of the wing MAC) and reference (deviation from a reference mesh). ' +
       'The CAD equivalent of running the tests: keep working until it passes.',
     parameters: {
       type: 'object',
@@ -575,7 +576,7 @@ export function cadCheckTool(state: CadState): Tool<CadCheckInput> {
       }
       let results;
       try {
-        results = runChecks(parseSpec(text), { bodies: last.report.bodies, meshes: last.meshes, caps: last.kernel.caps, kernel: last.kernel.label });
+        results = runChecks(parseSpec(text), { bodies: last.report.bodies, meshes: last.meshes, caps: last.kernel.caps, kernel: last.kernel.label, baseDir: path.dirname(file) });
       } catch (err) {
         return errorResult((err as Error).message);
       }
