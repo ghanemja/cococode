@@ -472,12 +472,14 @@ export function loadRun(file: string): SavedRun {
  */
 export function compareRuns(before: SavedRun, after: TaskResult[], label = 'this run'): string {
   const key = (r: TaskResult) => `${r.id}${r.variant === 'bad' ? ' (bad)' : ''}`;
+  // In an oracle run a bad variant does well when it fails.
+  const good = (r: TaskResult) => (r.variant ? oracleOk(r) : r.passed);
   const rate = (rs: TaskResult[]) => {
     const m = new Map<string, { ok: number; n: number; failing: Set<string> }>();
     for (const r of rs) {
       const e = m.get(key(r)) ?? { ok: 0, n: 0, failing: new Set<string>() };
       e.n++;
-      if (r.passed) e.ok++;
+      if (good(r)) e.ok++;
       for (const c of r.error ? [r.error] : failedChecks(r)) e.failing.add(c);
       m.set(key(r), e);
     }
@@ -499,14 +501,14 @@ export function compareRuns(before: SavedRun, after: TaskResult[], label = 'this
     else same.push(id);
   }
   const only = (x: Map<string, unknown>, y: Map<string, unknown>) => [...x.keys()].filter((id) => !y.has(id));
-  const runsA = before.results.length, okA = before.results.filter((r) => r.passed).length;
-  const runsB = after.length, okB = after.filter((r) => r.passed).length;
-  const lines = [`Compared with ${before.label}${before.at ? ` (${before.at})` : ''}: ${okA}/${runsA} → ${okB}/${runsB} runs pass (${pct(okA, runsA)} → ${pct(okB, runsB)}) in ${label}.`];
+  const runsA = before.results.length, okA = before.results.filter(good).length;
+  const runsB = after.length, okB = after.filter(good).length;
+  const lines = [`Compared with ${before.label}${before.at ? ` (${before.at})` : ''}: ${okA}/${runsA} → ${okB}/${runsB} runs ${before.oracle ? 'as expected' : 'pass'} (${pct(okA, runsA)} → ${pct(okB, runsB)}) in ${label}.`];
   lines.push(worse.length ? `Regressions (${worse.length}):` : 'Regressions: none.', ...worse);
   lines.push(better.length ? `Improvements (${better.length}):` : 'Improvements: none.', ...better);
   if (same.length) lines.push(`Unchanged: ${same.length} part${same.length === 1 ? '' : 's'}.`);
   const added = only(b, a), dropped = only(a, b);
   if (added.length) lines.push(`New in this run: ${added.join(', ')}.`);
-  if (dropped.length) lines.push(`Not run this time: ${dropped.join(', ')}.`);
+  if (dropped.length) lines.push(`Not run this time: ${dropped.length > 12 ? `${dropped.slice(0, 12).join(', ')} and ${dropped.length - 12} more` : dropped.join(', ')}.`);
   return lines.join('\n');
 }

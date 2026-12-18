@@ -390,19 +390,33 @@ with the random token in its address.
 
 ### opencad bench
 
-`opencad bench` scores a model at designing parts: six parts, from a spacer to a NEMA 17 motor plate
-that must also come out as STEP, each with a spec. For each one the agent gets a fresh folder and the
-spec, designs and builds the part on its own, and then the bench checks the final build against the
-spec itself, so the model's own claims do not count. A requirement the kernel cannot meet, such as STEP
-from OpenSCAD, counts as not met. Every task has a reference solution in `bench/reference` that passes.
+`opencad bench` scores a model at designing parts, so a change to the prompts, skills or tools can be
+measured. There are 30 tasks in eight categories: simple parts, printability (walls, overhangs, bed
+fit), standard-part fits (608 bearing, heat-set inserts, NEMA 17, 2020 extrusion), enclosures with
+lids, load-bearing parts, mass, an RC plane's balance, and shapes. Each task is a prompt in a user's
+words and a spec. The agent gets a fresh folder, designs and builds the part on its own, and then the
+bench checks the final build itself, so the model's own claims do not count. Besides size, holes and
+printability, a spec can require a safety factor from the FEA that CadSimulate runs, no interference
+between bodies, a mass and centre of gravity, a balance point on the wing's mean aerodynamic chord, or a
+surface deviation from a reference mesh (see `src/cad/spec.ts`). A requirement the kernel cannot meet,
+such as STEP from OpenSCAD, counts as not met.
 
 ```sh
-opencad bench --model claude-haiku-5-5 --kernel build123d --out haiku.json
-opencad bench --provider ollama --model qwen3-coder:30b --tasks plate,spacer
+opencad bench --model claude-haiku-5-5 --kernel build123d
+opencad bench --provider ollama --model qwen3-coder:30b --tasks plate,spacer --repeat 3
+opencad bench --model claude-haiku-5-5 --compare bench/results/2026-12-01T10-00-00Z-claude-haiku-5-5.json
+opencad bench --oracle
 ```
 
-The bench also reports tokens per task: input, cache read, cache write, output and estimated cost
-(list prices in `src/agent/pricing.ts`).
+`--repeat N` runs each task N times and reports the pass rate and pass@N per part. Every run is saved
+to `bench/results/<time>-<model>.json` (or `--out`), and `--compare` lists the regressions and
+improvements against an earlier one. The table has a category column and pass rates per category, and
+reports tokens and estimated cost per task (list prices in `src/agent/pricing.ts`).
+
+`--oracle` needs no model. It builds each task's reference solution (`bench/reference/<id>.py`) with
+build123d and grades it, then builds the deliberately wrong `<id>.bad.py` variants, which must fail.
+This shows that every task can be solved and that every grader tells a right part from a wrong one.
+Use `--python` or `cad.python` to name a Python that has build123d.
 
 ### Prompt caching and token savings
 
