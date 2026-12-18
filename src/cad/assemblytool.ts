@@ -145,7 +145,7 @@ function interference(state: CadState, l: Loaded, input: CadAssemblyInput): Tool
       const o = p.overlap!;
       const size = [o.hi[0] - o.lo[0], o.hi[1] - o.lo[1], o.hi[2] - o.lo[2]];
       const k = size.indexOf(Math.min(...size));
-      lines.push(`- ${n(p)}: ${fmt(o.volume, 3)} mm³ overlap around ${vec(o.centre)}; overlap box ${size.map((s) => fmt(s)).join(' x ')} from ${vec(o.lo)}; thinnest along ${'xyz'[k]} (~${fmt(size[k]!, 3)} mm).`);
+      lines.push(`- ${n(p)}: ${fmt(o.volume, 3)} mm³ overlap around ${vec(o.centre)}; overlap box ${size.map((s) => fmt(s)).join(' x ')} from ${vec(o.lo)}; thinnest along ${'xyz'[k]} (~${fmt(size[k]!, 3)} mm).${o.depth ? ` The surfaces sink ${fmt(o.typicalDepth ?? o.depth, 3)} mm into each other${o.depth > (o.typicalDepth ?? 0) * 1.2 ? ` (up to ${fmt(o.depth, 3)} at corners)` : ''}: a fit too tight by that much per side. Make it ${fmt((o.typicalDepth ?? o.depth) + 0.2, 2)} mm looser per side for a printed sliding fit (0.2 mm clearance), or ${fmt((o.typicalDepth ?? o.depth) + 0.1, 2)} for a snug one.` : ''}`);
     }
   }
   if (touch.length) {
@@ -161,7 +161,7 @@ function interference(state: CadState, l: Loaded, input: CadAssemblyInput): Tool
   lines.push(bad.length ? 'Fix the interferences first: a printed or machined part cannot occupy the same space as its neighbour.' : 'No interference.');
   lines.push(`(${fmt(ms, 0)} ms)`);
   if (l.fromBuild && state.last) {
-    const range = Math.max(1, clearance * 3);
+    const range = Math.max(0.3, clearance * 2);
     const field = interferenceField(bodies, range);
     state.setOverlay({
       label: 'interference (+) / clearance (−)',
@@ -171,11 +171,12 @@ function interference(state: CadState, l: Loaded, input: CadAssemblyInput): Tool
       min: -range,
       max: range,
       scale: 'diverging',
+      xray: true,
       limit: clearance,
       note: `red: inside another part (depth); blue: gap to the nearest part; white: touching. Flagged gap ${fmt(clearance, 3)} mm.`,
       forBuild: state.last.meshes,
     });
-    lines.push('Shown in colour on the parts in the live view (/view): red = collision.');
+    lines.push('Shown in colour on the parts in the live view (/view): red = collision, drawn through the parts in front of it.');
   }
   return { content: lines.join('\n'), summary: bad.length ? `${bad.length} interfering, ${close.length} tight` : `no interference, ${close.length} tight, ${touch.length} touching` };
 }

@@ -130,6 +130,7 @@ export class LiveViewer {
       scale: o.scale,
       limit: o.limit ?? null,
       note: o.note ?? null,
+      xray: o.xray ?? false,
       bodies: last.meshes.map((m, i) => {
         const v = o.values[i];
         const g = o.geometry?.[i];
@@ -440,13 +441,14 @@ function shader(type, src) { var s = gl.createShader(type); gl.shaderSource(s, s
 function program(vs, fs) { var p = gl.createProgram(); gl.attachShader(p, shader(gl.VERTEX_SHADER, vs)); gl.attachShader(p, shader(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(p); return p; }
 var shade = program(
   "attribute vec3 p; attribute vec3 n; attribute float s; uniform mat4 m; varying vec3 vn; varying vec3 vp; varying float vs; void main(){ vn=n; vp=p; vs=s; gl_Position=m*vec4(p,1.0); }",
-  "precision mediump float; varying vec3 vn; varying vec3 vp; varying float vs; uniform vec3 col; uniform vec3 eye; uniform float ov; uniform float div;" +
+  "precision mediump float; varying vec3 vn; varying vec3 vp; varying float vs; uniform vec3 col; uniform vec3 eye; uniform float ov; uniform float div; uniform float xray;" +
   "vec3 ramp(float t){ t=clamp(t,0.0,1.0); if(div>0.5){ return t<0.5 ? mix(vec3(0.17,0.38,0.85),vec3(0.93,0.93,0.93),t*2.0) : mix(vec3(0.93,0.93,0.93),vec3(0.86,0.16,0.16),t*2.0-1.0); }" +
   " return t<0.25 ? mix(vec3(0.15,0.25,0.85),vec3(0.1,0.7,0.9),t*4.0) : t<0.5 ? mix(vec3(0.1,0.7,0.9),vec3(0.3,0.85,0.35),t*4.0-1.0) : t<0.75 ? mix(vec3(0.3,0.85,0.35),vec3(0.98,0.8,0.15),t*4.0-2.0) : mix(vec3(0.98,0.8,0.15),vec3(0.9,0.15,0.12),t*4.0-3.0); }" +
-  "void main(){ vec3 n=normalize(vn); vec3 v=normalize(eye-vp); if(dot(n,v)<0.0) n=-n; vec3 col=ov>0.5 ? ramp(vs) : col;" +
+  "void main(){ if(xray>0.5 && vs<0.52) discard; vec3 n=normalize(vn); vec3 v=normalize(eye-vp); if(dot(n,v)<0.0) n=-n; vec3 col=ov>0.5 ? ramp(vs) : col;" +
   " vec3 l1=normalize(vec3(0.5,-0.6,0.8)); vec3 l2=normalize(vec3(-0.6,0.4,0.3));" +
   " float d=max(dot(n,l1),0.0)*0.75+max(dot(n,l2),0.0)*0.25; float hemi=0.5+0.5*n.z;" +
   " float spec=pow(max(dot(reflect(-l1,n),v),0.0),40.0)*0.25;" +
+  " if(xray>0.5){ gl_FragColor=vec4(mix(vec3(0.95,0.2,0.2),vec3(1.0,0.45,0.35),d),0.85); return; }" +
   " gl_FragColor=vec4(col*(ov>0.5 ? (0.55+0.45*d) : (0.28+0.12*hemi+0.7*d))+spec*(ov>0.5?0.4:1.0),1.0); }");
 var flat = program("attribute vec3 p; uniform mat4 m; void main(){ gl_Position=m*vec4(p,1.0); gl_Position.z-=0.0006*gl_Position.w; }",
   "precision mediump float; uniform vec4 col; void main(){ gl_FragColor=col; }");
@@ -486,6 +488,7 @@ function draw() {
   gl.uniform3fv(gl.getUniformLocation(shade, "eye"), eye);
   var ap = gl.getAttribLocation(shade, "p"), an = gl.getAttribLocation(shade, "n"), as = gl.getAttribLocation(shade, "s");
   gl.uniform1f(gl.getUniformLocation(shade, "div"), overlay && overlay.scale === "diverging" ? 1 : 0);
+  gl.uniform1f(gl.getUniformLocation(shade, "xray"), 0);
   meshes.forEach(function (m, i) {
     gl.uniform3fv(gl.getUniformLocation(shade, "col"), COLORS[i % COLORS.length]);
     var src = showOverlay && overlay && m.ov ? m.ov : m, sc = showOverlay && overlay ? (m.ov ? m.ov.scalar : m.scalar) : null;
@@ -496,6 +499,24 @@ function draw() {
     gl.bindBuffer(gl.ARRAY_BUFFER, src.nor); gl.enableVertexAttribArray(an); gl.vertexAttribPointer(an, 3, gl.FLOAT, false, 0, 0);
     gl.drawArrays(gl.TRIANGLES, 0, src.count);
   });
+  // X-ray: where parts collide the colliding surfaces are hidden inside each other, so draw the
+  // positive (red) part of an x-ray overlay again on top of everything.
+  if (showOverlay && overlay && overlay.xray) {
+    gl.depthFunc(gl.ALWAYS); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.uniform1f(gl.getUniformLocation(shade, "xray"), 1);
+    meshes.forEach(function (m, i) {
+    gl.uniform3fv(gl.getUniformLocation(shade, "col"), COLORS[i % COLORS.length]);
+    var src = showOverlay && overlay && m.ov ? m.ov : m, sc = showOverlay && overlay ? (m.ov ? m.ov.scalar : m.scalar) : null;
+    gl.uniform1f(gl.getUniformLocation(shade, "ov"), sc ? 1 : 0);
+    if (sc) { gl.bindBuffer(gl.ARRAY_BUFFER, sc); gl.enableVertexAttribArray(as); gl.vertexAttribPointer(as, 1, gl.FLOAT, false, 0, 0); }
+    else { gl.disableVertexAttribArray(as); gl.vertexAttrib1f(as, 0); }
+    gl.bindBuffer(gl.ARRAY_BUFFER, src.pos); gl.enableVertexAttribArray(ap); gl.vertexAttribPointer(ap, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, src.nor); gl.enableVertexAttribArray(an); gl.vertexAttribPointer(an, 3, gl.FLOAT, false, 0, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, src.count);
+  });
+    gl.uniform1f(gl.getUniformLocation(shade, "xray"), 0);
+    gl.depthFunc(gl.LESS); gl.disable(gl.BLEND);
+  }
   gl.disableVertexAttribArray(an); gl.disableVertexAttribArray(as);
   if (showEdges) { gl.useProgram(flat); gl.uniform4fv(gl.getUniformLocation(flat, "col"), [0.05,0.06,0.08,1]);
     var lp = gl.getAttribLocation(flat, "p");

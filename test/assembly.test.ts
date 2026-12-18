@@ -103,6 +103,25 @@ describe('inside tests and overlap', () => {
 });
 
 describe('clearance and classification', () => {
+  test('a lid lip 0.2 mm too tight per side is interference, not contact', () => {
+    // A hollow box (70 x 50 inside, 2 mm walls) and a lid lip 70.4 x 50.4 outside, 1.2 mm thick, 4 deep.
+    const tris = (...ms: Mesh[]): Mesh => {
+      const all = ms.flatMap((m) => Array.from(m.tris));
+      return { tris: Float64Array.from(all), count: all.length / 9 };
+    };
+    const ring = (o: number[], i: number[], z0: number, z1: number): Mesh => {
+      // Four walls of a rectangular ring as closed boxes.
+      const [ox0, oy0, ox1, oy1] = o, [ix0, iy0, ix1, iy1] = i;
+      return tris(box(ox0!, oy0!, z0, ox1!, iy0!, z1), box(ox0!, iy1!, z0, ox1!, oy1!, z1), box(ox0!, iy0!, z0, ix0!, iy1!, z1), box(ix1!, iy0!, z0, ox1!, iy1!, z1));
+    };
+    const base = prepareBody('base', ring([-37, -27, 37, 27], [-35, -25, 35, 25], 0, 27));
+    const lip = prepareBody('lip', ring([-35.2, -25.2, 35.2, 25.2], [-34, -24, 34, 24], 23, 27));
+    const [pair] = checkInterference([base, lip]);
+    assert.equal(pair!.kind, 'interfering');
+    near(pair!.overlap!.typicalDepth!, 0.2, 0.02, 'per-side interference');
+    near(pair!.overlap!.volume, 2 * (70.4 + 50) * 0.2 * 4, 20, 'overlap volume');
+  });
+
   test('separated boxes: exact clearance', () => {
     const a = prepareBody('a', box(0, 0, 0, 10, 10, 10));
     const b = prepareBody('b', box(10.15, 2, 3, 20, 8, 7));

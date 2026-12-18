@@ -27,6 +27,8 @@ export interface Overlay {
   scale: 'sequential' | 'diverging';
   /** Optional threshold drawn as a band on the legend, e.g. the allowable stress. */
   limit?: number;
+  /** Draw the positive values through other surfaces (collisions hidden inside the parts). */
+  xray?: boolean;
   /** One line for the legend, e.g. "safety factor 2.4 (yield 40 MPa)". */
   note?: string;
   /** The build sequence it belongs to: dropped when the part is rebuilt. */

@@ -248,6 +248,42 @@ export interface Overlap {
   /** Box around the overlapping material. */
   lo: Vec3;
   hi: Vec3;
+  /** Deepest a surface point of one body sits inside the other, when found by probing. */
+  depth?: number;
+  /** Median depth of the sunk probe points: the per-side interference along faces. */
+  typicalDepth?: number;
+}
+
+/**
+ * Probe points of each body that lie inside the other deeper than tol: how deep, and where.
+ */
+export function penetration(a: AsmBody, b: AsmBody, tol: number): { depth: number; typical: number; at: Vec3; lo: Vec3; hi: Vec3 } | undefined {
+  let depth = 0;
+  const all: number[] = [];
+  let at: Vec3 = [0, 0, 0];
+  const lo: Vec3 = [Infinity, Infinity, Infinity], hi: Vec3 = [-Infinity, -Infinity, -Infinity];
+  for (const [from, to] of [[a, b], [b, a]] as const) {
+    const p = from.probes;
+    for (let i = 0; i < from.probeCount; i++) {
+      const x = p[i * 3]!, y = p[i * 3 + 1]!, z = p[i * 3 + 2]!;
+      if (x < to.lo[0] || x > to.hi[0] || y < to.lo[1] || y > to.hi[1] || z < to.lo[2] || z > to.hi[2]) continue;
+      if (!to.solid.inside(x, y, z)) continue;
+      const d = to.solid.surface().nearest([x, y, z]).distance;
+      if (d <= tol) continue;
+      all.push(d);
+      if (d > depth) {
+        depth = d;
+        at = [x, y, z];
+      }
+      lo[0] = Math.min(lo[0], x); lo[1] = Math.min(lo[1], y); lo[2] = Math.min(lo[2], z);
+      hi[0] = Math.max(hi[0], x); hi[1] = Math.max(hi[1], y); hi[2] = Math.max(hi[2], z);
+    }
+  }
+  if (!(depth > 0)) return undefined;
+  // Corners sink deeper than the faces around them (√2 × for a square corner): the median is the
+  // per-side interference to fix.
+  all.sort((x, y) => x - y);
+  return { depth, typical: all[Math.floor(all.length / 2)]!, at, lo, hi };
 }
 
 /**
@@ -255,9 +291,13 @@ export interface Overlap {
  * along each column the overlap length is exact, so boxes aligned with the axes come out exact.
  * Stretches no longer than `tol` along a column count as contact, not overlap.
  */
-export function overlapVolume(a: Solid, b: Solid, tol = 0, res = 160): Overlap | undefined {
+export function overlapVolume(a: Solid, b: Solid, tol = 0, res = 160, region?: { lo: Vec3; hi: Vec3 }): Overlap | undefined {
   const lo: Vec3 = [Math.max(a.lo[0], b.lo[0]), Math.max(a.lo[1], b.lo[1]), Math.max(a.lo[2], b.lo[2])];
   const hi: Vec3 = [Math.min(a.hi[0], b.hi[0]), Math.min(a.hi[1], b.hi[1]), Math.min(a.hi[2], b.hi[2])];
+  if (region) for (let k = 0; k < 3; k++) {
+    lo[k] = Math.max(lo[k]!, region.lo[k]!);
+    hi[k] = Math.min(hi[k]!, region.hi[k]!);
+  }
   if (hi[0] - lo[0] <= tol || hi[1] - lo[1] <= tol || hi[2] - lo[2] <= tol) return undefined;
   const dx = hi[0] - lo[0], dy = hi[1] - lo[1];
   const nx = Math.max(1, Math.round((res * dx) / Math.max(dx, dy)));
@@ -360,7 +400,24 @@ export function checkInterference(bodies: AsmBody[], opts: InterferenceOptions =
         out.push({ a: i, b: j, kind: 'clear' });
         continue;
       }
-      const overlap = overlapVolume(a.solid, b.solid, tol);
+      let overlap = overlapVolume(a.solid, b.solid, tol);
+      // A thin overlap (a lid lip 0.2 mm too tight) can fall between the sampling columns: look
+      // for probe points sunk into the other body, then measure the volume finely around them.
+      if (!overlap || overlap.volume <= Math.max(1e-6, tol * tol * tol)) {
+        const pen = penetration(a, b, tol);
+        if (pen) {
+          const pad = pen.depth * 2;
+          const region = { lo: pen.lo.map((x) => x - pad) as Vec3, hi: pen.hi.map((x) => x + pad) as Vec3 };
+          const side = Math.max(region.hi[0] - region.lo[0], region.hi[1] - region.lo[1]);
+          const res = Math.min(1500, Math.max(160, Math.ceil((side / pen.depth) * 3)));
+          overlap = overlapVolume(a.solid, b.solid, tol, res, region) ?? { volume: 0, centre: pen.at, lo: pen.lo, hi: pen.hi };
+          overlap.depth = pen.depth;
+          overlap.typicalDepth = pen.typical;
+          if (overlap.volume <= Math.max(1e-6, tol * tol * tol)) overlap.volume = Math.max(overlap.volume, 0);
+          out.push({ a: i, b: j, kind: 'interfering', overlap });
+          continue;
+        }
+      }
       // Below ~tol³ is numerical noise along a shared face.
       if (overlap && overlap.volume > Math.max(1e-6, tol * tol * tol)) {
         out.push({ a: i, b: j, kind: 'interfering', overlap });
