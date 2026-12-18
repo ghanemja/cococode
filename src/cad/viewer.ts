@@ -326,6 +326,7 @@ const PAGE = String.raw`<!DOCTYPE html>
   html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font:13px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
   #app { display:flex; height:100%; }
   #stage { flex:1; position:relative; min-width:0; }
+  #stage { background: radial-gradient(ellipse 80% 70% at 50% 38%, #2a313d 0%, #171b22 55%, #0d0f13 100%); }
   canvas { width:100%; height:100%; display:block; cursor:grab; }
   canvas:active { cursor:grabbing; }
   #hud { position:absolute; left:16px; top:14px; pointer-events:none; }
@@ -416,15 +417,24 @@ function parseStl(buf) {
 function buildMesh(pos) {
   var n = pos.length / 9, nor = new Float32Array(pos.length), lo = [1e30,1e30,1e30], hi = [-1e30,-1e30,-1e30];
   var keyOf = function (i) { return Math.round(pos[i]*1e3) + "," + Math.round(pos[i+1]*1e3) + "," + Math.round(pos[i+2]*1e3); };
-  var edges = new Map(), fn = [];
+  var edges = new Map(), fn = [], fa = [], corners = new Map(), keys = new Array(n * 3);
   for (var t = 0; t < n; t++) {
     var b = t*9, a = [pos[b],pos[b+1],pos[b+2]], c1 = [pos[b+3],pos[b+4],pos[b+5]], c2 = [pos[b+6],pos[b+7],pos[b+8]];
-    var f = norm(cross(sub(c1,a), sub(c2,a))); fn.push(f);
-    for (var v = 0; v < 3; v++) { nor[b+v*3] = f[0]; nor[b+v*3+1] = f[1]; nor[b+v*3+2] = f[2];
-      for (var d = 0; d < 3; d++) { lo[d] = Math.min(lo[d], pos[b+v*3+d]); hi[d] = Math.max(hi[d], pos[b+v*3+d]); } }
+    var cr = cross(sub(c1,a), sub(c2,a)), f = norm(cr); fn.push(f); fa.push(Math.hypot(cr[0], cr[1], cr[2]));
+    for (var v = 0; v < 3; v++) { for (var d = 0; d < 3; d++) { lo[d] = Math.min(lo[d], pos[b+v*3+d]); hi[d] = Math.max(hi[d], pos[b+v*3+d]); } }
     var ks = [keyOf(b), keyOf(b+3), keyOf(b+6)];
+    for (var q2 = 0; q2 < 3; q2++) { keys[t*3+q2] = ks[q2]; var li = corners.get(ks[q2]); if (li) li.push(t); else corners.set(ks[q2], [t]); }
     for (var e = 0; e < 3; e++) { var p = ks[e], q = ks[(e+1)%3], k = p < q ? p + "|" + q : q + "|" + p;
       var rec = edges.get(k); if (!rec) edges.set(k, { a: b + e*3, b: b + ((e+1)%3)*3, faces: [t] }); else rec.faces.push(t); }
+  }
+  // Smooth shading: each corner takes the area-weighted mean normal of the faces meeting at that point
+  // that turn less than ~35 degrees from its own face, so curved surfaces look curved and edges stay crisp.
+  for (var t2 = 0; t2 < n; t2++) for (var c3 = 0; c3 < 3; c3++) {
+    var own = fn[t2], sum = [0,0,0], around = corners.get(keys[t2*3+c3]);
+    for (var r = 0; r < around.length; r++) { var g2 = around[r], ng = fn[g2];
+      if (dot(ng, own) > 0.82) { sum[0] += ng[0]*fa[g2]; sum[1] += ng[1]*fa[g2]; sum[2] += ng[2]*fa[g2]; } }
+    var sn = (sum[0] || sum[1] || sum[2]) ? norm(sum) : own, o3 = t2*9 + c3*3;
+    nor[o3] = sn[0]; nor[o3+1] = sn[1]; nor[o3+2] = sn[2];
   }
   // Feature edges: where two faces meet at more than ~25 degrees (seams of the tessellation are not drawn).
   var lines = [];
@@ -436,7 +446,7 @@ function buildMesh(pos) {
 }
 
 // ---------------------------------------------------------------- WebGL
-var canvas = $("c"), gl = canvas.getContext("webgl", { antialias: true });
+var canvas = $("c"), gl = canvas.getContext("webgl", { antialias: true, stencil: true, alpha: true, premultipliedAlpha: false });
 function shader(type, src) { var s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; }
 function program(vs, fs) { var p = gl.createProgram(); gl.attachShader(p, shader(gl.VERTEX_SHADER, vs)); gl.attachShader(p, shader(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(p); return p; }
 var shade = program(
@@ -445,11 +455,19 @@ var shade = program(
   "vec3 ramp(float t){ t=clamp(t,0.0,1.0); if(div>0.5){ return t<0.5 ? mix(vec3(0.17,0.38,0.85),vec3(0.93,0.93,0.93),t*2.0) : mix(vec3(0.93,0.93,0.93),vec3(0.86,0.16,0.16),t*2.0-1.0); }" +
   " return t<0.25 ? mix(vec3(0.15,0.25,0.85),vec3(0.1,0.7,0.9),t*4.0) : t<0.5 ? mix(vec3(0.1,0.7,0.9),vec3(0.3,0.85,0.35),t*4.0-1.0) : t<0.75 ? mix(vec3(0.3,0.85,0.35),vec3(0.98,0.8,0.15),t*4.0-2.0) : mix(vec3(0.98,0.8,0.15),vec3(0.9,0.15,0.12),t*4.0-3.0); }" +
   "void main(){ if(xray>0.5 && vs<0.52) discard; vec3 n=normalize(vn); vec3 v=normalize(eye-vp); if(dot(n,v)<0.0) n=-n; vec3 col=ov>0.5 ? ramp(vs) : col;" +
-  " vec3 l1=normalize(vec3(0.5,-0.6,0.8)); vec3 l2=normalize(vec3(-0.6,0.4,0.3));" +
-  " float d=max(dot(n,l1),0.0)*0.75+max(dot(n,l2),0.0)*0.25; float hemi=0.5+0.5*n.z;" +
-  " float spec=pow(max(dot(reflect(-l1,n),v),0.0),40.0)*0.25;" +
+  " vec3 l1=normalize(vec3(0.45,-0.55,0.75)); vec3 l2=normalize(vec3(-0.6,0.45,0.35));" +
+  " float d=max(dot(n,l1),0.0)*0.75+max(dot(n,l2),0.0)*0.25;" +
   " if(xray>0.5){ gl_FragColor=vec4(mix(vec3(0.95,0.2,0.2),vec3(1.0,0.45,0.35),d),0.85); return; }" +
-  " gl_FragColor=vec4(col*(ov>0.5 ? (0.55+0.45*d) : (0.28+0.12*hemi+0.7*d))+spec*(ov>0.5?0.4:1.0),1.0); }");
+  // studio light: a sky/ground hemisphere for ambient, a key and a fill light, a soft highlight and a rim
+  " vec3 sky=vec3(0.62,0.68,0.78), gnd=vec3(0.22,0.2,0.19); vec3 amb=mix(gnd,sky,0.5+0.5*n.z);" +
+  " float key=max(dot(n,l1),0.0), fill=max(dot(n,l2),0.0);" +
+  " float spec=pow(max(dot(n,normalize(l1+v)),0.0),60.0)*0.35; float rim=pow(1.0-max(dot(n,v),0.0),3.0);" +
+  " vec3 c=ov>0.5 ? col*(0.6+0.4*d)+spec*0.3 : col*(amb*0.5+vec3(1.0,0.97,0.92)*key*0.72+fill*0.18)+spec+sky*rim*0.22;" +
+  " gl_FragColor=vec4(pow(clamp(c,0.0,1.0),vec3(0.95)),1.0); }");
+var shadowP = program("attribute vec3 p; uniform mat4 m; uniform vec3 L; uniform float z0; void main(){ vec3 q=p-L*((p.z-z0)/L.z); q.z=z0; gl_Position=m*vec4(q,1.0); gl_Position.z-=0.0004*gl_Position.w; }",
+  "precision mediump float; uniform float a; void main(){ gl_FragColor=vec4(0.0,0.0,0.0,a); }");
+var gridP = program("attribute vec3 p; uniform mat4 m; varying vec2 w; void main(){ w=p.xy; gl_Position=m*vec4(p,1.0); }",
+  "precision mediump float; varying vec2 w; uniform vec2 c; uniform float r; uniform vec3 col; void main(){ float f=1.0-smoothstep(r*0.25,r,length(w-c)); gl_FragColor=vec4(col,0.55*f); }");
 var flat = program("attribute vec3 p; uniform mat4 m; void main(){ gl_Position=m*vec4(p,1.0); gl_Position.z-=0.0006*gl_Position.w; }",
   "precision mediump float; uniform vec4 col; void main(){ gl_FragColor=col; }");
 var COLORS = [[0.36,0.62,0.95],[0.95,0.62,0.30],[0.45,0.80,0.55],[0.85,0.45,0.75],[0.95,0.85,0.40]];
@@ -465,7 +483,7 @@ function makeGrid(b) {
   var size = Math.max(b.hi[0]-b.lo[0], b.hi[1]-b.lo[1]) * 1.6 + 20, step = Math.pow(10, Math.floor(Math.log10(size / 4)));
   var cx = (b.lo[0]+b.hi[0])/2, cy = (b.lo[1]+b.hi[1])/2, z = b.lo[2], h = Math.ceil(size/2/step)*step, arr = [];
   for (var x = -h; x <= h + 1e-9; x += step) { arr.push(cx+x, cy-h, z, cx+x, cy+h, z); arr.push(cx-h, cy+x, z, cx+h, cy+x, z); }
-  return { buf: buffer(new Float32Array(arr)), n: arr.length / 3 };
+  return { buf: buffer(new Float32Array(arr)), n: arr.length / 3, c: [cx, cy], r: h, z: z };
 }
 function diagonal(b) { return Math.hypot(b.hi[0]-b.lo[0], b.hi[1]-b.lo[1], b.hi[2]-b.lo[2]); }
 function fit() { var b = bounds(); if (!b) return; cam.diag = diagonal(b);
@@ -474,15 +492,26 @@ function fit() { var b = bounds(); if (!b) return; cam.diag = diagonal(b);
 function draw() {
   var w = canvas.clientWidth * devicePixelRatio, h = canvas.clientHeight * devicePixelRatio;
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
-  gl.viewport(0, 0, w, h); gl.clearColor(0.06, 0.067, 0.085, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.viewport(0, 0, w, h); gl.clearColor(0, 0, 0, 0); gl.clearStencil(0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
   gl.enable(gl.DEPTH_TEST);
   if (!meshes.length) return;
   var cp = Math.cos(cam.pitch), eye = add(cam.target, scale([cp*Math.cos(cam.yaw), cp*Math.sin(cam.yaw), Math.sin(cam.pitch)], cam.dist));
   var mvp = mul(persp(0.7, w / h, cam.dist / 100, cam.dist * 20), lookAt(eye, cam.target, [0,0,1]));
-  gl.useProgram(flat);
-  gl.uniformMatrix4fv(gl.getUniformLocation(flat, "m"), false, mvp);
-  if (grid) { gl.uniform4fv(gl.getUniformLocation(flat, "col"), [0.2,0.23,0.28,1]); gl.bindBuffer(gl.ARRAY_BUFFER, grid.buf);
-    var gp = gl.getAttribLocation(flat, "p"); gl.enableVertexAttribArray(gp); gl.vertexAttribPointer(gp, 3, gl.FLOAT, false, 0, 0); gl.drawArrays(gl.LINES, 0, grid.n); }
+  gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+  if (grid) { gl.useProgram(gridP); gl.uniformMatrix4fv(gl.getUniformLocation(gridP, "m"), false, mvp);
+    gl.uniform2fv(gl.getUniformLocation(gridP, "c"), grid.c); gl.uniform1f(gl.getUniformLocation(gridP, "r"), grid.r); gl.uniform3fv(gl.getUniformLocation(gridP, "col"), [0.36,0.4,0.48]);
+    gl.bindBuffer(gl.ARRAY_BUFFER, grid.buf); var gp = gl.getAttribLocation(gridP, "p"); gl.enableVertexAttribArray(gp); gl.vertexAttribPointer(gp, 3, gl.FLOAT, false, 0, 0); gl.drawArrays(gl.LINES, 0, grid.n);
+    // Soft shadow on the ground: the parts flattened along a light from above, four slightly different
+    // lights at low strength; the stencil keeps overlapping triangles from darkening twice.
+    if (cam.pitch > -0.05) {
+      gl.useProgram(shadowP); gl.uniformMatrix4fv(gl.getUniformLocation(shadowP, "m"), false, mvp); gl.uniform1f(gl.getUniformLocation(shadowP, "z0"), grid.z);
+      gl.uniform1f(gl.getUniformLocation(shadowP, "a"), 0.09); gl.enable(gl.STENCIL_TEST); gl.stencilFunc(gl.EQUAL, 0, 0xff); gl.stencilOp(gl.KEEP, gl.KEEP, gl.INCR);
+      var sp = gl.getAttribLocation(shadowP, "p"), J = [[0.18,-0.22],[0.26,-0.16],[0.12,-0.3],[0.22,-0.28]];
+      for (var jj = 0; jj < J.length; jj++) { gl.clear(gl.STENCIL_BUFFER_BIT); gl.uniform3fv(gl.getUniformLocation(shadowP, "L"), [J[jj][0], J[jj][1], 1]);
+        meshes.forEach(function (m) { gl.bindBuffer(gl.ARRAY_BUFFER, m.pos); gl.enableVertexAttribArray(sp); gl.vertexAttribPointer(sp, 3, gl.FLOAT, false, 0, 0); gl.drawArrays(gl.TRIANGLES, 0, m.count); }); }
+      gl.disable(gl.STENCIL_TEST);
+    } }
+  gl.depthMask(true); gl.disable(gl.BLEND);
   gl.useProgram(shade);
   gl.uniformMatrix4fv(gl.getUniformLocation(shade, "m"), false, mvp);
   gl.uniform3fv(gl.getUniformLocation(shade, "eye"), eye);
@@ -502,7 +531,7 @@ function draw() {
   // X-ray: where parts collide the colliding surfaces are hidden inside each other, so draw the
   // positive (red) part of an x-ray overlay again on top of everything.
   if (showOverlay && overlay && overlay.xray) {
-    gl.depthFunc(gl.ALWAYS); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthFunc(gl.ALWAYS); gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.uniform1f(gl.getUniformLocation(shade, "xray"), 1);
     meshes.forEach(function (m, i) {
     gl.uniform3fv(gl.getUniformLocation(shade, "col"), COLORS[i % COLORS.length]);
@@ -518,9 +547,9 @@ function draw() {
     gl.depthFunc(gl.LESS); gl.disable(gl.BLEND);
   }
   gl.disableVertexAttribArray(an); gl.disableVertexAttribArray(as);
-  if (showEdges) { gl.useProgram(flat); gl.uniform4fv(gl.getUniformLocation(flat, "col"), [0.05,0.06,0.08,1]);
+  if (showEdges) { gl.useProgram(flat); gl.uniformMatrix4fv(gl.getUniformLocation(flat, "m"), false, mvp); gl.uniform4fv(gl.getUniformLocation(flat, "col"), [0.05,0.06,0.08,0.55]); gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     var lp = gl.getAttribLocation(flat, "p");
-    meshes.forEach(function (m) { gl.bindBuffer(gl.ARRAY_BUFFER, m.lines); gl.enableVertexAttribArray(lp); gl.vertexAttribPointer(lp, 3, gl.FLOAT, false, 0, 0); gl.drawArrays(gl.LINES, 0, m.nLines); }); }
+    meshes.forEach(function (m) { gl.bindBuffer(gl.ARRAY_BUFFER, m.lines); gl.enableVertexAttribArray(lp); gl.vertexAttribPointer(lp, 3, gl.FLOAT, false, 0, 0); gl.drawArrays(gl.LINES, 0, m.nLines); }); gl.disable(gl.BLEND); }
 }
 
 // orbit: drag; pan: shift-drag or right-drag; zoom: wheel
