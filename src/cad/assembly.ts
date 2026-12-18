@@ -832,3 +832,11 @@ export function wingPlanform(mesh: Mesh, nose?: Vec3): WingPlanform | undefined 
   const forward: 1 | -1 = Math.abs(lean) > 0.01 ? (lean < 0 ? 1 : -1) : nose === undefined || nose[ca]! <= midChord ? 1 : -1;
   return { spanAxis: sa, chordAxis: ca, span: size[sa]!, area: A, mac: C2 / A, macLe: forward === 1 ? CL / A : CT / A, forward };
 }
+
+/**
+ * Where a centre of gravity sits on a wing's mean aerodynamic chord, in % of the MAC from its
+ * leading edge (25-33% is the usual stable range for a plane with a tail).
+ */
+export function cgOnMac(w: WingPlanform, cg: Vec3): number {
+  return ((w.forward * (cg[w.chordAxis]! - w.macLe)) / w.mac) * 100;
+}

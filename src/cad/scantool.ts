@@ -7,17 +7,17 @@ import { readFileSync } from 'node:fs';
 import type { Vec3 } from './kernel.ts';
 import { mergeMeshes, meshProperties, section, type Mesh } from './mesh.ts';
 import {
+  alignSamples,
   applyRigid,
   canonicalFrame,
   deviation,
   eulerXYZ,
   featureDiff,
   fitPrimitives,
-  icp,
   IDENTITY,
+  invert,
   loadScan,
   movePrimitive,
-  pcaStarts,
   sampleMesh,
   samplesOf,
   surfaceOf,
@@ -296,19 +296,8 @@ export function meshAnalyzeTool(state: CadState): Tool<MeshAnalyzeInput> {
       const lines = [...head];
       if (input.align ?? true) {
         // Move the scan onto the CAD: the CAD's frame is the one the user designed in.
-        const probe: Vec3[] = [];
-        const step = Math.max(1, Math.floor(samples.count / 1500));
-        for (let i = 0; i < samples.count; i += step) probe.push([samples.points[i * 3]!, samples.points[i * 3 + 1]!, samples.points[i * 3 + 2]!]);
-        // Compare starting poses by the error over every point: the trimmed error can look perfect
-        // for a flipped pose when the feature that tells them apart is in the trimmed tenth.
-        let best = icp(probe, cad, IDENTITY, 30);
-        const fromIdentity = best.fullRms;
-        for (const start of pcaStarts(samples, cadSamples).slice(1)) {
-          if (best.fullRms < tol / 2) break;
-          const r = icp(probe, cad, start, 30);
-          if (r.fullRms < best.fullRms * 0.98) best = r;
-        }
-        best = icp(probe, cad, best.motion, 60);
+        const best = alignSamples(samples, cad, cadSamples, tol);
+        const fromIdentity = best.fromIdentity;
         motion = best.motion;
         const moved = norm3(motion.t) > 1e-6 || Math.abs(motion.r[0]! - 1) + Math.abs(motion.r[4]! - 1) + Math.abs(motion.r[8]! - 1) > 1e-6;
         lines.push(
@@ -363,13 +352,6 @@ export function meshAnalyzeTool(state: CadState): Tool<MeshAnalyzeInput> {
 
 function norm3(v: Vec3): number {
   return Math.hypot(v[0], v[1], v[2]);
-}
-
-function invert(m: Rigid): Rigid {
-  const r = m.r;
-  const rt = [r[0]!, r[3]!, r[6]!, r[1]!, r[4]!, r[7]!, r[2]!, r[5]!, r[8]!];
-  const t = m.t;
-  return { r: rt, t: [-(rt[0]! * t[0] + rt[1]! * t[1] + rt[2]! * t[2]), -(rt[3]! * t[0] + rt[4]! * t[1] + rt[5]! * t[2]), -(rt[6]! * t[0] + rt[7]! * t[1] + rt[8]! * t[2])] };
 }
 
 /**

@@ -8,6 +8,7 @@ import * as path from 'node:path';
 import type { Vec3 } from './kernel.ts';
 import type { Mesh } from './mesh.ts';
 import {
+  cgOnMac,
   checkInterference,
   densityOf,
   groupBodies,
@@ -302,7 +303,7 @@ function balanceLines(l: Loaded, rows: { name: string; p: MassProperties; m: num
   if (!w) return [];
   const a = w.chordAxis;
   const ax = 'xyz'[a]!;
-  const pct = (w.forward * (cg[a]! - w.macLe)) / w.mac * 100;
+  const pct = cgOnMac(w, cg);
   const out = [`Balance on ${l.names[wi]}: span ${fmt(w.span, 0)} mm, area ${fmt(w.area / 100, 0)} cm², mean aerodynamic chord ${fmt(w.mac, 1)} mm with its leading edge at ${ax} = ${fmt(w.macLe, 1)}. CoG at ${fmt(pct, 0)}% MAC (aim 25-33% for a plane with a tail; a flying wing wants about 15-20%).`];
   if (pct >= 25 && pct <= 33) return [...out, 'Balanced: inside the usual range.'];
   const target = 28;

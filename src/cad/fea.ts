@@ -999,6 +999,9 @@ function vcycle(levels: Level[], l: number, ke: Float64Array, b: Float64Array, x
 // ---------------------------------------------------------------------------------------------
 // Running an analysis
 
+/** CadSimulate's resolutions: target voxel count, and the cap the thin-wall refinement may grow to. */
+export const RESOLUTION = { draft: [20000, 50000], normal: [60000, 150000], fine: [200000, 250000] } as const;
+
 export interface FeaOptions {
   material: Material;
   fixed: Selection[];
