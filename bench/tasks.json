@@ -1,32 +1,182 @@
 [
   {
     "id": "plate",
+    "category": "simple",
     "prompt": "A flat mounting plate, 80 mm along x, 50 mm along y, 6 mm thick, with a 5.5 mm through hole 10 mm in from each corner (four holes). For 3D printing.",
-    "spec": { "target": "print", "size": { "x": 80, "y": 50, "z": 6, "tolerance": 0.2 }, "holes": [{ "diameter": 5.5, "count": 4, "tolerance": 0.15 }], "print": { "bed": [220, 220, 250], "minWall": 1.5 } }
+    "spec": {"target": "print", "size": {"x": 80, "y": 50, "z": 6, "tolerance": 0.2}, "holes": [{"diameter": 5.5, "count": 4, "tolerance": 0.15}], "print": {"bed": [220, 220, 250], "minWall": 1.5}}
   },
   {
     "id": "spacer",
+    "category": "simple",
     "prompt": "A round spacer for an M5 bolt: 12 mm outside diameter, 5.2 mm bore, 10 mm tall, standing on its end.",
-    "spec": { "target": "print", "size": { "x": 12, "y": 12, "z": 10, "tolerance": 0.2 }, "holes": [{ "diameter": 5.2, "count": 1, "tolerance": 0.15 }], "volume": { "min": 900, "max": 960 } }
+    "spec": {"target": "print", "size": {"x": 12, "y": 12, "z": 10, "tolerance": 0.2}, "holes": [{"diameter": 5.2, "count": 1, "tolerance": 0.15}], "volume": {"min": 900, "max": 960}}
   },
   {
     "id": "standoff",
+    "category": "simple",
     "prompt": "A hexagonal standoff: 10 mm across the flats, 20 mm tall along z, with a 3.2 mm through hole along its axis.",
-    "spec": { "target": "print", "size": { "z": 20, "tolerance": 0.2 }, "holes": [{ "diameter": 3.2, "count": 1, "tolerance": 0.15 }], "volume": { "min": 1525, "max": 1620 } }
-  },
-  {
-    "id": "enclosure",
-    "prompt": "An open-top box for electronics: outside 60 mm along x, 40 mm along y, 25 mm tall; 2 mm walls and a 2 mm floor; open at the top.",
-    "spec": { "target": "print", "size": { "x": 60, "y": 40, "z": 25, "tolerance": 0.2 }, "volume": { "min": 13350, "max": 13900 }, "print": { "bed": [220, 220, 250], "minWall": 1.8 } }
+    "spec": {"target": "print", "size": {"z": 20, "tolerance": 0.2}, "holes": [{"diameter": 3.2, "count": 1, "tolerance": 0.15}], "volume": {"min": 1525, "max": 1620}}
   },
   {
     "id": "flange",
+    "category": "simple",
     "prompt": "A round flange plate: 40 mm diameter, 5 mm thick, lying flat, with a 10 mm centre hole and four 4 mm holes evenly spaced on a 30 mm circle.",
-    "spec": { "target": "print", "size": { "x": 40, "y": 40, "z": 5, "tolerance": 0.2 }, "holes": [{ "diameter": 10, "count": 1, "tolerance": 0.15 }, { "diameter": 4, "count": 4, "tolerance": 0.15 }] }
+    "spec": {"target": "print", "size": {"x": 40, "y": 40, "z": 5, "tolerance": 0.2}, "holes": [{"diameter": 10, "count": 1, "tolerance": 0.15}, {"diameter": 4, "count": 4, "tolerance": 0.15}]}
+  },
+  {
+    "id": "enclosure",
+    "category": "simple",
+    "prompt": "An open-top box for electronics: outside 60 mm along x, 40 mm along y, 25 mm tall; 2 mm walls and a 2 mm floor; open at the top.",
+    "spec": {"target": "print", "size": {"x": 60, "y": 40, "z": 25, "tolerance": 0.2}, "volume": {"min": 13350, "max": 13900}, "print": {"bed": [220, 220, 250], "minWall": 1.8}}
+  },
+  {
+    "id": "l-bracket",
+    "category": "simple",
+    "prompt": "I need a plain L bracket: two legs at a right angle, each 40 mm long measured from the outside corner, 30 mm wide and 3 mm thick. Put two 4.5 mm screw holes side by side in each leg. Lay one leg flat on the bed with the other standing up.",
+    "spec": {"target": "print", "size": {"x": 40, "y": 30, "z": 40, "tolerance": 0.3}, "volume": {"min": 6500, "max": 6950}, "holes": [{"diameter": 4.5, "count": 2, "axis": "z", "at": 1.5, "tolerance": 0.15}, {"diameter": 4.5, "count": 2, "axis": "x", "at": 1.5, "tolerance": 0.15}], "bodies": 1, "print": {"bed": [220, 220, 250], "maxOverhang": 45, "maxOverhangArea": 60}}
+  },
+  {
+    "id": "tag",
+    "category": "simple",
+    "prompt": "Make a keychain tag: 50 by 25 mm, 3 mm thick, with nicely rounded corners (about 5 mm radius) and a 5 mm hole near one end for the key ring.",
+    "spec": {"target": "print", "size": {"x": 50, "y": 25, "z": 3, "tolerance": 0.2}, "volume": {"min": 3570, "max": 3690}, "holes": [{"diameter": 5, "count": 1, "tolerance": 0.15}], "print": {"bed": [220, 220, 250]}}
+  },
+  {
+    "id": "pen-cup",
+    "category": "printability",
+    "prompt": "A round pen cup for my desk, 70 mm across and 100 mm tall. Keep it light: 1.6 mm walls and a 2 mm bottom. It has to print on my 220 x 220 mm printer without any supports.",
+    "spec": {"target": "print", "size": {"x": 70, "y": 70, "z": 100, "tolerance": 0.3}, "volume": {"min": 39500, "max": 43500}, "print": {"bed": [220, 220, 250], "minWall": 1.5, "maxOverhang": 45, "maxOverhangArea": 0}}
+  },
+  {
+    "id": "tray",
+    "category": "printability",
+    "prompt": "I want a parts tray that fills most of my 220 mm bed: 200 x 150 mm and 25 mm deep, split into four equal compartments by one divider each way. 2 mm walls, dividers and floor. No supports, please.",
+    "spec": {"target": "print", "size": {"x": 200, "y": 150, "z": 25, "tolerance": 0.3}, "volume": {"min": 101000, "max": 114000}, "print": {"bed": [220, 220, 250], "minWall": 1.8, "maxOverhang": 45, "maxOverhangArea": 0}}
+  },
+  {
+    "id": "teardrop-mount",
+    "category": "printability",
+    "prompt": "A rod holder block: 40 mm long, 20 mm deep, 30 mm tall, standing on the bed, with an 8 mm rod going straight through it lengthwise, 15 mm above the bed. I print it as it stands and I don't want supports inside the hole, so shape the hole so it prints clean.",
+    "spec": {"target": "print", "size": {"x": 40, "y": 20, "z": 30, "tolerance": 0.3}, "volume": {"min": 21500, "max": 22300}, "print": {"bed": [220, 220, 250], "maxOverhang": 45, "maxOverhangArea": 5}}
   },
   {
     "id": "nema17",
+    "category": "fit",
     "prompt": "A mounting plate for a NEMA 17 stepper motor: 42.3 mm square (x and y), 5 mm thick, a 22.5 mm hole in the centre for the motor's boss, and four 3.4 mm holes on a 31 mm square pattern for M3 screws. It will be machined, so it needs a STEP file too.",
-    "spec": { "target": ["print", "machining"], "size": { "x": 42.3, "y": 42.3, "z": 5, "tolerance": 0.2 }, "holes": [{ "diameter": 22.5, "count": 1, "tolerance": 0.15 }, { "diameter": 3.4, "count": 4, "tolerance": 0.15 }], "machining": { "formats": ["step"] } }
+    "spec": {"target": ["print", "machining"], "size": {"x": 42.3, "y": 42.3, "z": 5, "tolerance": 0.2}, "holes": [{"diameter": 22.5, "count": 1, "tolerance": 0.15}, {"diameter": 3.4, "count": 4, "tolerance": 0.15, "spacing": [31, 31, 31, 31, 43.84, 43.84]}], "machining": {"formats": ["step"]}}
+  },
+  {
+    "id": "bearing-608",
+    "category": "fit",
+    "prompt": "Design a printed pillow block for a 608 skateboard bearing. The bearing should press into a pocket from one side and sit against a shoulder at the back (leave a 16 mm opening there for the shaft). Shaft horizontal, 20 mm above the bottom. The base is 70 mm long and 6 mm thick with two M5 bolt holes 50 mm apart, flat on the bed.",
+    "spec": {"holes": [{"diameter": 22.05, "count": 1, "axis": "y", "tolerance": 0.1}, {"diameter": 5.5, "count": 2, "axis": "z", "at": 3, "tolerance": 0.2, "spacing": [50]}], "bodies": 1}
+  },
+  {
+    "id": "pi-mount",
+    "category": "fit",
+    "prompt": "A mounting plate for a Raspberry Pi 4, 95 x 66 x 3 mm, with four standoffs on the Pi's mounting-hole pattern, 6 mm tall. I'll melt M3 heat-set inserts into the standoffs, so give them the right holes for that, about 5.5 mm deep.",
+    "spec": {"target": "print", "size": {"x": 95, "y": 66, "tolerance": 0.3}, "holes": [{"diameter": 4.1, "count": 4, "axis": "z", "at": 7, "tolerance": 0.15, "spacing": [49, 49, 58, 58, 75.93, 75.93]}], "print": {"bed": [220, 220, 250], "minWall": 1.2}}
+  },
+  {
+    "id": "extrusion-2020",
+    "category": "fit",
+    "prompt": "A corner bracket to join two 2020 aluminium extrusions at 90 degrees. Each leg 40 mm long, 20 mm wide to match the extrusion, 4 mm thick, with two M5 holes along the middle of each leg, 20 mm apart. Brace it with a triangular gusset down each side. One leg flat on z = 0, the other up against x = 0.",
+    "spec": {"size": {"x": 40, "y": 20, "z": 40, "tolerance": 0.3}, "holes": [{"diameter": 5.5, "count": 2, "axis": "z", "at": 2, "tolerance": 0.2, "spacing": [20]}, {"diameter": 5.5, "count": 2, "axis": "x", "at": 2, "tolerance": 0.2, "spacing": [20]}], "bodies": 1}
+  },
+  {
+    "id": "nema17-bracket",
+    "category": "fit",
+    "prompt": "An L bracket to hold a NEMA 17 stepper with its shaft horizontal along x: a 5 mm thick upright plate for the motor face, with the boss hole and the four M3 screw holes, and a 45 mm long base plate in front of it with two M5 holes to bolt it down. Upright against x = 0, base on z = 0.",
+    "spec": {"size": {"y": 42.3, "tolerance": 0.3}, "holes": [{"diameter": 22.5, "count": 1, "axis": "x", "at": 2.5, "tolerance": 0.15}, {"diameter": 3.4, "count": 4, "axis": "x", "at": 2.5, "tolerance": 0.15, "spacing": [31, 31, 31, 31, 43.84, 43.84]}, {"diameter": 5.5, "count": 2, "axis": "z", "at": 2.5, "tolerance": 0.2}], "bodies": 1}
+  },
+  {
+    "id": "servo-mount",
+    "category": "fit",
+    "prompt": "A flat 44 x 22 x 3 mm mounting plate for an SG90 micro servo: a rectangular cut-out the servo body drops into (22.8 x 12.4 mm) and two 2 mm pilot holes for its tab screws, 28 mm apart.",
+    "spec": {"target": "print", "size": {"x": 44, "y": 22, "z": 3, "tolerance": 0.2}, "volume": {"min": 1990, "max": 2080}, "holes": [{"diameter": 2, "count": 2, "tolerance": 0.15, "spacing": [28]}], "print": {"bed": [220, 220, 250]}}
+  },
+  {
+    "id": "box-lid",
+    "category": "enclosure",
+    "prompt": "A small project box, 70 x 50 mm and 30 mm tall, 2 mm walls, plus a 2 mm lid with a 3 mm lip that drops inside the walls with about 0.2 mm clearance. Show the lid in place on the box, as two separate bodies.",
+    "spec": {"bodies": 2, "size": {"x": 70, "y": 50, "z": 32, "tolerance": 0.3}, "assembly": {"noInterference": true}}
+  },
+  {
+    "id": "pcb-enclosure",
+    "category": "enclosure",
+    "prompt": "An enclosure for an 80 x 50 mm circuit board whose mounting holes are on a 74 x 44 mm pattern. Box 30 mm tall standing on z = 0, with four standoffs that come up to the rim, each with a 6 mm deep hole for an M3 heat-set insert; and a 3 mm lid that screws onto them through 3.4 mm holes, with a lip that keeps it centred. Leave 3 mm around the board. Model the lid in place, as two bodies.",
+    "spec": {"bodies": 2, "size": {"z": 33, "tolerance": 0.3}, "assembly": {"noInterference": true}, "holes": [{"diameter": 4.1, "count": 4, "axis": "z", "at": 26, "tolerance": 0.15, "spacing": [44, 44, 74, 74, 86.09, 86.09]}, {"diameter": 3.4, "count": 4, "axis": "z", "at": 31.5, "tolerance": 0.15, "spacing": [44, 44, 74, 74, 86.09, 86.09]}]}
+  },
+  {
+    "id": "pill-box",
+    "category": "enclosure",
+    "prompt": "A round pill box, 50 mm across and 25 mm tall when closed, 1.6 mm walls, with a push-on lid that slides over the outside of the box with about 0.15 mm clearance. Show it closed, box and lid as separate bodies.",
+    "spec": {"bodies": 2, "size": {"x": 50, "y": 50, "z": 25, "tolerance": 0.3}, "assembly": {"noInterference": true}}
+  },
+  {
+    "id": "spinner",
+    "category": "enclosure",
+    "prompt": "A print-in-place spinner: a hub with an 8 mm finger hole inside an outer ring, 50 mm across and 10 mm thick, printed together in one go with no supports. The hub must be captive in the ring but turn freely, so keep at least 0.3 mm between them everywhere. Hub and ring as two bodies.",
+    "spec": {"target": "print", "bodies": 2, "size": {"x": 50, "y": 50, "z": 10, "tolerance": 0.3}, "holes": [{"diameter": 8, "count": 1, "tolerance": 0.2}], "assembly": {"noInterference": true, "minClearance": 0.3}, "print": {"bed": [220, 220, 250], "maxOverhang": 45, "maxOverhangArea": 5}}
+  },
+  {
+    "id": "shelf-bracket",
+    "category": "strength",
+    "prompt": "A shelf bracket I'll print in PETG. The shelf sits on an arm that reaches 150 mm out from the wall, and it carries 75 N on its outer 50 mm. Two screws into the wall. I want a safety factor of 2 and it should weigh under 80 g. Put the wall at x = 0 with the arm along +x and the top of the arm at z = 0.",
+    "spec": {"strength": {"material": "petg", "fixed": ["x-"], "loads": [{"force": [0, 0, -75], "box": {"min": [100, -200, -2], "max": [160, 200, 1]}}], "minSafetyFactor": 2}, "mass": {"material": "petg", "max": 80}}
+  },
+  {
+    "id": "wall-hook",
+    "category": "strength",
+    "prompt": "A heavy-duty wall hook in PLA for a 15 kg bag (call it 150 N). The strap hangs in the hook between 25 and 40 mm out from the wall. Safety factor 2, under 30 g. Wall at x = 0, screwed on with two screws.",
+    "spec": {"strength": {"material": "pla", "fixed": ["x-"], "loads": [{"force": [0, 0, -150], "box": {"min": [25, -200, -200], "max": [40, 200, 200]}}], "minSafetyFactor": 2}, "mass": {"material": "pla", "max": 30}}
+  },
+  {
+    "id": "lever",
+    "category": "strength",
+    "prompt": "A hand lever cut from 6061 aluminium: an 8 mm pivot hole at the origin (pin along z) and a 6 mm hole for the handle pin 120 mm away along x. A 200 N push sideways (along -y) on the handle end must not bend it: safety factor 2. Keep it under 50 g.",
+    "spec": {"target": "machining", "machining": {"formats": ["step"]}, "strength": {"material": "al6061-t6", "fixed": [{"point": [0, 0, 0], "axis": [0, 0, 1], "radius": 4}], "loads": [{"force": [0, -200, 0], "box": {"min": [110, -200, -200], "max": [140, 200, 200]}}], "minSafetyFactor": 2}, "holes": [{"diameter": 8, "count": 1, "tolerance": 0.1}, {"diameter": 6, "count": 1, "tolerance": 0.1}], "mass": {"material": "aluminium", "max": 50}}
+  },
+  {
+    "id": "drone-arm",
+    "category": "strength",
+    "prompt": "A quadcopter arm in PETG: motor centre 120 mm from the frame end, a round motor pad with the four M3 holes on the 16 x 19 mm pattern and a hole for the shaft, two M4 holes at the frame end. The motor pulls up to 10 N; I want a safety factor of 2 and under 25 g. It lies flat on z = 0 with the frame end at x = 0.",
+    "spec": {"target": "print", "strength": {"material": "petg", "fixed": ["x-"], "loads": [{"force": [0, 0, 10], "box": {"min": [100, -200, -200], "max": [140, 200, 200]}}], "minSafetyFactor": 2}, "mass": {"material": "petg", "max": 25}, "holes": [{"diameter": 3.2, "count": 4, "axis": "z", "at": 2, "tolerance": 0.15, "spacing": [16, 16, 19, 19, 24.84, 24.84]}]}
+  },
+  {
+    "id": "pocketed-plate",
+    "category": "mass",
+    "prompt": "A 120 x 80 x 8 mm aluminium mounting plate with four 6.6 mm holes 10 mm in from each corner. It has to come in under 130 g, so pocket it from the top, leaving a floor and ribs. It will be milled, so I need a STEP file.",
+    "spec": {"target": "machining", "machining": {"formats": ["step"]}, "size": {"x": 120, "y": 80, "z": 8, "tolerance": 0.2}, "holes": [{"diameter": 6.6, "count": 4, "tolerance": 0.15, "spacing": [60, 60, 100, 100, 116.62, 116.62]}], "mass": {"material": "aluminium", "max": 130}}
+  },
+  {
+    "id": "weeble",
+    "category": "mass",
+    "prompt": "A roly-poly toy that always stands back up: 50 mm across, 80 mm tall, a round bottom, hollow PLA shell with 2 mm walls, and a steel ballast in the bottom (a separate body called ballast) heavy enough to put the centre of gravity below the centre of the round bottom (25 mm up from the lowest point). Lowest point at z = 0.",
+    "spec": {"bodies": 2, "size": {"x": 50, "y": 50, "z": 80, "tolerance": 0.3}, "mass": {"material": "pla", "materials": {"ballast": "steel"}, "cog": {"z": {"max": 25}}}, "assembly": {"noInterference": true}}
+  },
+  {
+    "id": "rc-plane",
+    "category": "balance",
+    "prompt": "Lay out a 1 m span RC trainer with the nose pointing to -x and the wing span along y: a printed light-weight PLA fuselage, a foam wing (tapered, about 180 mm chord at the root), a balsa tail, and stand-in blocks for a 3S 2200 mAh LiPo (105 x 34 x 24 mm) and a 28 mm outrunner motor. Name the bodies wing, fuselage, tail, battery and motor (prop and spinner too, if you add them). Place the battery so the plane balances at 25 to 33% of the mean aerodynamic chord, and keep it under 900 g.",
+    "spec": {"size": {"y": 1000, "tolerance": 5}, "balance": {"wing": "wing", "material": "lw-pla", "materials": {"wing": "epo foam", "tail": "balsa", "battery": "lipo", "motor": "brushless motor", "prop": "nylon", "spinner": "pla"}, "macPercent": [25, 33]}, "mass": {"material": "lw-pla", "materials": {"wing": "epo foam", "tail": "balsa", "battery": "lipo", "motor": "brushless motor", "prop": "nylon", "spinner": "pla"}, "max": 900}}
+  },
+  {
+    "id": "car",
+    "category": "shape",
+    "prompt": "Model a toy car for my son, one solid print. The body is a slab 120 mm long, 46 mm wide and 20 mm thick, riding 6 mm off the ground, with its top edges rounded about 8 mm and the front and back rounded about 5 mm. On top, a cabin 40 mm wide and 14 mm tall: its base runs from 45 to 100 mm behind the front, the roof from 62 to 90 mm, so a long sloped windscreen and a short sloped back. Four wheels 22 mm across and 8 mm wide, axles 25 and 95 mm from the front, tyres sticking out 2 mm past the body sides, sitting in arches with 1.5 mm clearance.",
+    "spec": {"reference": {"file": "reference/car.stl", "maxDeviation": 2, "percentile": 95}}
+  },
+  {
+    "id": "pawn",
+    "category": "shape",
+    "prompt": "A chess pawn 49 mm tall: a 30 mm base 4 mm high, a bevel up to 24 mm across at 8 mm, then a tapering stem from 16 mm across down to 9 mm at 32 mm high, an 18 mm collar 3 mm thick, and a 16 mm ball for the head, centred 41 mm up.",
+    "spec": {"reference": {"file": "reference/pawn.stl", "maxDeviation": 1, "percentile": 95}}
+  },
+  {
+    "id": "wing-panel",
+    "category": "shape",
+    "prompt": "A straight wing panel for a model: NACA 2412 section, 150 mm chord, 300 mm span along y, leading edge along the y axis, no twist or taper.",
+    "spec": {"size": {"y": 300, "tolerance": 0.5}, "reference": {"file": "reference/wing-panel.stl", "maxDeviation": 0.5, "percentile": 95}}
   }
 ]

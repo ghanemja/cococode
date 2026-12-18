@@ -722,9 +722,11 @@ describe('slicer hand-off', () => {
 // ------------------------------------------------------------------ opencad bench
 
 describe('opencad bench', () => {
-  test('every task has a reference solution that passes it', { skip: !hasPython('build123d') && 'set COCO_TEST_PYTHON to a Python with build123d' }, async () => {
+  // Every task is checked by `opencad bench --oracle` (test/bench.test.ts runs a few); this one goes
+  // through CadRun and the build record the agent runs leave behind.
+  test('a reference solution built with CadRun passes its task', { skip: !hasPython('build123d') && 'set COCO_TEST_PYTHON to a Python with build123d' }, async () => {
     const { benchTasks, lastBuild, scoreBuild } = await import('../src/cad/bench.ts');
-    for (const task of benchTasks()) {
+    for (const task of benchTasks().filter((t) => ['plate', 'nema17', 'box-lid'].includes(t.id))) {
       const dir = tempProject();
       fs.copyFileSync(path.resolve('bench/reference', `${task.id}.py`), path.join(dir, `${task.id}.py`));
       const state = new CadState(() => ({ cad: { python: PYTHON } }));
@@ -768,7 +770,7 @@ describe('opencad bench', () => {
     });
     assert.equal(res.code, 0, `${res.stdout}\n${res.stderr}`);
     assert.match(res.stdout, /1\/1 parts pass/);
-    assert.match(res.stdout, /\| spacer \| pass \| 4 \|/);
+    assert.match(res.stdout, /\| spacer \| simple \| pass \| 4 \|/);
     const saved = JSON.parse(fs.readFileSync(path.join(dir, 'r.json'), 'utf8'));
     assert.equal(saved.results[0].kernel, 'openscad');
     assert.ok(saved.results[0].checks.length >= 4);

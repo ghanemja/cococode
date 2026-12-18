@@ -208,8 +208,8 @@ describe('usage accounting', () => {
       'claude-haiku-5-5 · prefix sharing on',
     );
     assert.match(table, /\| Input tok \| Cache read \| Cache write \| Output tok \| Est\. cost \|/);
-    assert.match(table, /\| plate \| pass \| 3 \| 10000 \| 8000 \(80%\) \| 1500 \| 500 \| ~\$0\.0005 \|/);
-    assert.match(table, /\| \*\*total\*\* \| 1\/2 \| \| 12000 \| 8000 \(67%\) \| 3500 \| 600 \| ~\$0\.0008 \|/);
+    assert.match(table, /\| plate \| (\w+)? ?\| pass \| 3 \| 10000 \| 8000 \(80%\) \| 1500 \| 500 \| ~\$0\.0005 \|/);
+    assert.match(table, /\| \*\*total\*\* \| \| 1\/2 \| \| 12000 \| 8000 \(67%\) \| 3500 \| 600 \| ~\$0\.0008 \|/);
     assert.match(table, /estimate/);
   });
 });

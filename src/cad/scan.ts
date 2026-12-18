@@ -588,6 +588,14 @@ export function compose(a: Rigid, b: Rigid): Rigid {
   return { r, t: add(rotate(a, b.t), a.t) };
 }
 
+/** The inverse of a rigid motion. */
+export function invert(m: Rigid): Rigid {
+  const r = m.r;
+  const rt = [r[0]!, r[3]!, r[6]!, r[1]!, r[4]!, r[7]!, r[2]!, r[5]!, r[8]!];
+  const t = m.t;
+  return { r: rt, t: [-(rt[0]! * t[0] + rt[1]! * t[1] + rt[2]! * t[2]), -(rt[3]! * t[0] + rt[4]! * t[1] + rt[5]! * t[2]), -(rt[6]! * t[0] + rt[7]! * t[1] + rt[8]! * t[2])] };
+}
+
 /**
  * The rigid motion that best maps points `from` onto `to` in the least-squares sense,
  * by Horn's closed-form unit-quaternion method.
@@ -690,6 +698,28 @@ export function pcaStarts(from: Samples, to: Samples): Rigid[] {
     starts.push({ r, t: sub(b.centre, rotate(m, a.centre)) });
   }
   return starts;
+}
+
+/**
+ * Move sampled points `from` onto `target` (whose own samples are `targetSamples`) the way
+ * MeshAnalyze compare does: trimmed ICP from where they are, then from the principal-axis poses
+ * when that is not already within `tolerance / 2`, then refined from the best. `fromIdentity` is
+ * the RMS error before moving anything.
+ */
+export function alignSamples(from: Samples, target: Surface, targetSamples: Samples, tolerance: number, probes = 1500): IcpResult & { fromIdentity: number } {
+  const probe: Vec3[] = [];
+  const step = Math.max(1, Math.floor(from.count / probes));
+  for (let i = 0; i < from.count; i += step) probe.push([from.points[i * 3]!, from.points[i * 3 + 1]!, from.points[i * 3 + 2]!]);
+  // Compare starting poses by the error over every point: the trimmed error can look perfect
+  // for a flipped pose when the feature that tells them apart is in the trimmed tenth.
+  let best = icp(probe, target, IDENTITY, 30);
+  const fromIdentity = best.fullRms;
+  for (const start of pcaStarts(from, targetSamples).slice(1)) {
+    if (best.fullRms < tolerance / 2) break;
+    const r = icp(probe, target, start, 30);
+    if (r.fullRms < best.fullRms * 0.98) best = r;
+  }
+  return { ...icp(probe, target, best.motion, 60), fromIdentity };
 }
 
 // ----------------------------------------------------------------------- deviation

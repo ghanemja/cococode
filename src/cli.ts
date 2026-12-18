@@ -82,7 +82,9 @@ Commands:
   ${APP_NAME} login [provider]          Save an API key (Anthropic, OpenAI, Gemini, ...); checked before it is saved
   ${APP_NAME} logout <provider>         Remove a saved key
   ${APP_NAME} keys                      Show which providers have a key
-  ${APP_NAME} bench [--tasks a,b] [--out file.json]   Score a model at designing parts (uses --model, --kernel, ...)
+  ${APP_NAME} bench [--tasks a,b] [--repeat N] [--compare old.json] [--out file.json]
+                                    Score a model at designing parts (uses --model, --kernel, ...);
+                                    --oracle grades the reference solutions instead (no model needed)
   ${APP_NAME} models                    List models on running local servers
   ${APP_NAME} doctor [--probe]          Check the setup; --probe also tests the model with live tool calls
   ${APP_NAME} sessions                  List saved conversations for this directory
@@ -104,7 +106,7 @@ const VALUE_FLAGS = new Set([
   'model', 'provider', 'base-url', 'api-key', 'context', 'max-output-tokens', 'tool-mode', 'permission-mode',
   'system-prompt', 'system-prompt-file', 'append-system-prompt', 'output-format', 'max-turns', 'settings',
   'scope', 'transport', 'input-format', 'append-system-prompt-file', 'session-id', 'name', 'effort', 'fallback-model', 'agent', 'agents', 'setting-sources', 'json-schema',
-  'debug-file', 'kernel', 'tasks', 'out', 'timeout',
+  'debug-file', 'kernel', 'tasks', 'out', 'timeout', 'repeat', 'compare', 'python',
 ]);
 const LIST_FLAGS = new Set(['allowedTools', 'allowed-tools', 'disallowedTools', 'disallowed-tools', 'tools', 'add-dir', 'mcp-config', 'env', 'header', 'image']);
 const OPTIONAL_VALUE_FLAGS = new Set(['resume']);
@@ -311,25 +313,58 @@ async function cmdLogout(providerArg?: string): Promise<number> {
 }
 
 async function cmdBench(flags: ParsedArgs['flags']): Promise<number> {
-  const { runBench, formatBench } = await import('./cad/bench.ts');
+  const bench = await import('./cad/bench.ts');
+  const tasks = str(flags, 'tasks')?.split(',').map((t) => t.trim()).filter(Boolean);
+  const timeout = Number(str(flags, 'timeout') ?? 600);
+  const repeat = Math.max(1, Math.floor(Number(str(flags, 'repeat') ?? 1)) || 1);
+  const progress = (line: string) => process.stderr.write(`${c.dim(line)}\n`);
+  let previous;
+  const compare = str(flags, 'compare');
+  try {
+    if (compare) previous = bench.loadRun(compare);
+  } catch (err) {
+    return fail((err as Error).message);
+  }
+  if (flags.oracle) {
+    const { merged } = loadSettings({ projectRoot: process.cwd() });
+    const python = str(flags, 'python');
+    const settings = python ? { ...merged, cad: { ...merged.cad, python } } : merged;
+    let results;
+    try {
+      results = await bench.runOracle({ tasks, settings, timeoutMs: timeout * 1000, onProgress: progress });
+    } catch (err) {
+      return fail((err as Error).message);
+    }
+    process.stdout.write(`${bench.formatOracle(results)}\n`);
+    if (previous) process.stdout.write(`\n${bench.compareRuns(previous, results, 'the oracle run')}\n`);
+    const out = str(flags, 'out');
+    if (out) bench.saveRun(out, { label: 'oracle', version: VERSION, at: new Date().toISOString(), oracle: true, results });
+    return results.every(bench.oracleOk) ? 0 : 1;
+  }
   const pass: string[] = [];
   for (const name of ['model', 'provider', 'base-url', 'api-key', 'kernel', 'context', 'effort']) {
     const v = str(flags, name);
     if (v) pass.push(`--${name}`, v);
   }
-  const tasks = str(flags, 'tasks')?.split(',').map((t) => t.trim()).filter(Boolean);
-  const timeout = Number(str(flags, 'timeout') ?? 600);
   let results;
   try {
-    results = await runBench({ agentArgs: pass, tasks, timeoutMs: timeout * 1000, onProgress: (line) => process.stderr.write(`${c.dim(line)}\n`) });
+    results = await bench.runBench({ agentArgs: pass, tasks, repeat, timeoutMs: timeout * 1000, onProgress: progress });
   } catch (err) {
     return fail((err as Error).message);
   }
   // COCO_PREFIX_SHARING=0 runs the agents without the shared cached prefix, for an A/B comparison.
   const label = [str(flags, 'model') ?? 'default model', str(flags, 'kernel'), `prefix sharing ${prefixSharingEnabled() ? 'on' : 'off'}`].filter(Boolean).join(' · ');
-  process.stdout.write(`${formatBench(results, label)}\n`);
-  const out = str(flags, 'out');
-  if (out) fs.writeFileSync(out, `${JSON.stringify({ label, version: VERSION, at: new Date().toISOString(), results }, null, 2)}\n`);
+  process.stdout.write(`${bench.formatBench(results, label)}\n`);
+  if (previous) process.stdout.write(`\n${bench.compareRuns(previous, results)}\n`);
+  // Saved for --compare: where --out says, else bench/results/<time>-<model>.json.
+  const model = str(flags, 'model') ?? results.find((r) => r.model)?.model ?? 'default';
+  const out = str(flags, 'out') ?? bench.resultsFile(model);
+  try {
+    bench.saveRun(out, { label, model, version: VERSION, at: new Date().toISOString(), repeat, results });
+    if (!str(flags, 'out')) process.stderr.write(`${c.dim(`Saved to ${out}`)}\n`);
+  } catch (err) {
+    process.stderr.write(`Could not save the results to ${out}: ${(err as Error).message}\n`);
+  }
   return results.every((r) => r.passed) ? 0 : 1;
 }
 

@@ -14,6 +14,7 @@ import {
   distanceToNodes,
   materialFor,
   fieldAt,
+  RESOLUTION,
   type FeaResult,
   type Load,
   type Material,
@@ -33,8 +34,6 @@ export interface CadSimulateInput {
   layerAxis?: 'x' | 'y' | 'z';
 }
 
-/** Target voxel count, and the cap the thin-wall refinement may grow to. */
-const RESOLUTION = { draft: [20000, 50000], normal: [60000, 150000], fine: [200000, 250000] };
 
 const fmt = (n: number, digits = 2): string => {
   if (!Number.isFinite(n)) return '∞';
