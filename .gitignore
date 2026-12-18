@@ -3,3 +3,4 @@ dist/
 *.log
 .coco/settings.local.json
 .DS_Store
+bench/results/

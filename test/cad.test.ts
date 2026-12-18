@@ -768,7 +768,7 @@ describe('opencad bench', () => {
     });
     assert.equal(res.code, 0, `${res.stdout}\n${res.stderr}`);
     assert.match(res.stdout, /1\/1 parts pass/);
-    assert.match(res.stdout, /\| spacer \| pass \| 4 \|/);
+    assert.match(res.stdout, /\| spacer \| simple \| pass \| 4 \|/);
     const saved = JSON.parse(fs.readFileSync(path.join(dir, 'r.json'), 'utf8'));
     assert.equal(saved.results[0].kernel, 'openscad');
     assert.ok(saved.results[0].checks.length >= 4);
