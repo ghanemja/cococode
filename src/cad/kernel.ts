@@ -116,7 +116,7 @@ export interface KernelConfig {
 }
 
 export interface CadSettings {
-  /** Kernel to use. Detected when unset. */
+  /** Kernel to use, or "auto" (the default when unset): chosen per task from what it needs (autokernel.ts). */
   kernel?: string;
   /** Default Python interpreter for the Python kernels. */
   python?: string;

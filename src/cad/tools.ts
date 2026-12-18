@@ -203,7 +203,8 @@ export class CadState {
   async pick(script: string, requested?: string): Promise<Kernel> {
     const registry = this.registry();
     // The script's own imports win over the default kernel: a CadQuery script only builds with CadQuery.
-    const name = requested ?? kernelFromScript(script, registry) ?? this.settings().cad?.kernel ?? (await this.installed())[0];
+    const fixed = this.settings().cad?.kernel;
+    const name = requested ?? kernelFromScript(script, registry) ?? (fixed && fixed !== 'auto' ? fixed : undefined) ?? (await this.installed())[0];
     if (!name) {
       throw new Error(`No CAD kernel is installed. Install one, for example: pip install build123d  (or install OpenSCAD). Then check with /kernel.`);
     }

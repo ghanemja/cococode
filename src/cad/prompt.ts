@@ -49,7 +49,7 @@ CadStackup adds up a chain of toleranced dimensions (worst case, RSS, Monte Carl
 Be concise and direct. Output is shown in a terminal and rendered as Markdown. Refer to files as path:line.`;
 
 /** The part of the prompt that names the kernels and teaches the active one. */
-export function kernelSection(active: Kernel | undefined, installed: Kernel[], all: Kernel[]): string {
+export function kernelSection(active: Kernel | undefined, installed: Kernel[], all: Kernel[], auto = false): string {
   const lines = ['# CAD kernels'];
   if (!active) {
     lines.push(
@@ -62,7 +62,11 @@ export function kernelSection(active: Kernel | undefined, installed: Kernel[], a
     `Active kernel: ${active.label} (${active.language}, ${active.extension} files; ${active.caps.brep ? 'exact solids' : 'meshes only'}; writes ${active.caps.formats.join(', ')}).`,
   );
   const others = installed.filter((k) => k.name !== active.name);
-  if (others.length) lines.push(`Also installed: ${others.map((k) => `${k.name} (${k.caps.brep ? 'exact' : 'mesh'})`).join(', ')}. CadRun picks the kernel from the script's extension and imports; write for the active kernel unless asked otherwise.`);
+  if (auto && others.length) {
+    lines.push(
+      `Kernel auto mode: ${active.label} is the default. When a task needs another kernel (STEP, sheet metal, lofts, NURBS, USD), the user's message carries a <kernel-choice> naming it, why, and how to write for it: follow it for that task. Also installed: ${others.map((k) => `${k.name} (${k.caps.brep ? 'exact' : 'mesh'}; ${k.caps.formats.join(', ')})`).join(', ')}.`,
+    );
+  } else if (others.length) lines.push(`Also installed: ${others.map((k) => `${k.name} (${k.caps.brep ? 'exact' : 'mesh'})`).join(', ')}. CadRun picks the kernel from the script's extension and imports; write for the active kernel unless asked otherwise.`);
   if (!active.caps.formats.includes('step')) lines.push(`${active.label} cannot write STEP. If STEP is needed, say so and use a kernel that can.`);
   lines.push('', active.guide);
   return lines.join('\n');

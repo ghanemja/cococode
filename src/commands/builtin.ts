@@ -178,7 +178,8 @@ export async function kernelReport(settings: Settings): Promise<string[]> {
   const out: string[] = [heading('CAD kernels')];
   const list = await detectKernels(settings);
   const installed = list.filter((k) => k.status.available);
-  const active = settings.cad?.kernel ?? installed[0]?.kernel.name;
+  const fixed = settings.cad?.kernel && settings.cad.kernel !== 'auto' ? settings.cad.kernel : undefined;
+  const active = fixed ?? installed[0]?.kernel.name;
   for (const { kernel, status } of list) {
     const tag = kernel.name === active ? c.cyan(' (used by default)') : '';
     const formats = kernel.caps.formats.filter((f) => ['stl', '3mf', 'step'].includes(f)).join(', ');
@@ -190,7 +191,8 @@ export async function kernelReport(settings: Settings): Promise<string[]> {
       out.push(`  ${c.dim('·')} ${kernel.label}: ${c.dim(why)}${known && KERNEL_INSTALL[kernel.name] ? `\n    ${c.dim(`to add it: ${KERNEL_INSTALL[kernel.name]}`)}` : ''}`);
     }
   }
-  if (settings.cad?.kernel && !installed.some((k) => k.kernel.name === settings.cad!.kernel)) out.push(`  ${c.red('✗')} The kernel in settings, ${settings.cad.kernel}, is not available.`);
+  if (!fixed && installed.length > 1) out.push(`  ${ok} Auto mode: each task gets the kernel it needs (STEP, sheet metal, lofts, NURBS...). Fix one with /kernel <name>.`);
+  if (fixed && !installed.some((k) => k.kernel.name === fixed)) out.push(`  ${c.red('✗')} The kernel in settings, ${fixed}, is not available.`);
   if (!installed.length) out.push(`  ${c.red('✗')} No CAD kernel is installed. The quickest start: pip install build123d`);
   else if (!installed.some((k) => k.kernel.caps.formats.includes('step'))) out.push(`  ${warn} None of the installed kernels writes STEP, so parts for machining cannot be exported. Add build123d, CadQuery or FreeCAD.`);
   return out;
@@ -508,8 +510,8 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
   },
   {
     name: 'kernel',
-    description: 'CAD mode: show the CAD kernels, or switch kernel',
-    argumentHint: '[name]',
+    description: 'CAD mode: show the CAD kernels, or switch kernel (auto picks one per task)',
+    argumentHint: '[auto|name]',
     async run(args, ctl, io) {
       if (!ctl.cad) {
         io.print(c.yellow('Kernels are used in CAD mode. Start coco with --cad (or set "mode": "cad" in settings).'));
@@ -521,23 +523,32 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
       if (!name) {
         const registry = ctl.cad.registry();
         const active = ctl.activeKernel();
+        const auto = ctl.kernelAuto || ctl.settings.cad?.kernel === 'auto' || !ctl.settings.cad?.kernel;
         const pick = await io.select({
           question: 'CAD kernel',
-          options: [...registry.values()].map((k) => ({
+          options: [
+            { label: 'Auto', value: 'auto', hint: `choose per task from what it needs${auto ? ' · current' : ''}` },
+            ...[...registry.values()].map((k) => ({
             label: k.label,
             value: k.name,
             hint: [
               k.caps.brep ? 'exact solids' : 'meshes',
               k.caps.formats.includes('step') ? 'STEP' : 'no STEP',
               installed.includes(k) ? 'installed' : 'not installed',
-              active?.name === k.name ? 'current' : '',
+              !auto && active?.name === k.name ? 'current' : '',
             ]
               .filter(Boolean)
               .join(' · '),
-          })),
+            })),
+          ],
         });
         if (!pick) return;
         name = pick;
+      }
+      if (name === 'auto') {
+        ctl.settings.cad = { ...(ctl.settings.cad ?? {}), kernel: 'auto' };
+        io.print(`Kernel: ${c.bold('auto')} ${c.dim(`(each task gets the kernel it needs; installed: ${installed.map((k) => k.label).join(', ') || 'none'})`)}`);
+        return;
       }
       const kernel = ctl.cad.registry().get(name);
       if (!kernel) {

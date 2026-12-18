@@ -12,6 +12,7 @@ import { buildSystemPrompt, gatherEnv, type EnvInfo } from '../agent/systemPromp
 import { CAD_PROMPT, kernelSection } from '../cad/prompt.ts';
 import { CadState, cadTools } from '../cad/tools.ts';
 import { LiveViewer } from '../cad/viewer.ts';
+import { chooseKernel, kernelNote } from '../cad/autokernel.ts';
 import type { Kernel } from '../cad/kernel.ts';
 import type { AgentDefinition, CustomCommand, OutputStyle, SkillDefinition } from '../config/extensions.ts';
 import { expandSkill, findAgent, loadAgents, loadCommands, loadOutputStyles, loadSkills, modelVisibleSkills, skillListing, userInvocableSkills, BUILTIN_AGENTS, BUILTIN_STYLES } from '../config/extensions.ts';
@@ -561,14 +562,37 @@ export class Controller implements RuntimeHandle {
   activeKernel(): Kernel | undefined {
     if (!this.cad) return undefined;
     const named = this.settings.cad?.kernel;
-    if (named) return this.cad.registry().get(named);
+    if (named && named !== 'auto') return this.cad.registry().get(named);
     return this.cadKernels[0];
+  }
+
+  /** Kernel auto mode is on: no kernel fixed in settings, and more than one installed to choose from. */
+  get kernelAuto(): boolean {
+    const named = this.settings.cad?.kernel;
+    return Boolean(this.cad) && (!named || named === 'auto') && this.cadKernels.length > 1;
+  }
+
+  private kernelGuidesSent = new Set<string>();
+
+  /**
+   * Kernel auto mode: the kernel this task needs, as a note on the user's message (and a line for the
+   * user). The system prompt keeps the default kernel, so the prompt cache is not broken per task.
+   */
+  private autoKernel(text: string): { note: string; notice: string } | undefined {
+    if (!this.kernelAuto || text.startsWith('[board]')) return undefined;
+    const choice = chooseKernel(text, this.cadKernels);
+    const current = this.activeKernel();
+    if (!choice || !choice.needs.length) return undefined;
+    const differs = choice.kernel.name !== current?.name;
+    const note = kernelNote(choice, current, !differs || this.kernelGuidesSent.has(choice.kernel.name));
+    if (differs) this.kernelGuidesSent.add(choice.kernel.name);
+    return { note, notice: `kernel: ${choice.kernel.label} (auto: ${choice.reasons.join('; ')})` };
   }
 
   systemPrompt(): string {
     const style = this.styles.find((s) => s.name === (this.settings.outputStyle ?? 'default').toLowerCase());
     return buildSystemPrompt({
-      base: this.cad ? `${CAD_PROMPT}\n\n${kernelSection(this.activeKernel(), this.cadKernels, [...this.cad.registry().values()])}` : undefined,
+      base: this.cad ? `${CAD_PROMPT}\n\n${kernelSection(this.activeKernel(), this.cadKernels, [...this.cad.registry().values()], this.kernelAuto)}` : undefined,
       env: { ...this.env, cwd: this.session.cwd, additionalDirs: this.session.additionalDirs },
       memory: this.memoryText,
       mode: this.permissions.mode,
@@ -688,8 +712,12 @@ export class Controller implements RuntimeHandle {
       }
       if (outcome.additionalContext) context = outcome.additionalContext;
     }
+    const auto = this.autoKernel(text);
+    if (auto) {
+      yield { type: 'notice', level: 'info', text: auto.notice };
+    }
     this.session.turn++;
-    const message = this.buildUserMessage(text, opts, context);
+    const message = this.buildUserMessage(text, opts, context, auto?.note);
     this.agent.messages.push(message);
     this.transcript.message(message);
     this.writeName();
@@ -697,7 +725,7 @@ export class Controller implements RuntimeHandle {
   }
 
   /** Expand @file mentions into attached content and wrap up images. */
-  buildUserMessage(text: string, opts: { display?: string; images?: ImagePart[] } = {}, hookContext = ''): UserMessage {
+  buildUserMessage(text: string, opts: { display?: string; images?: ImagePart[] } = {}, hookContext = '', kernelChoice = ''): UserMessage {
     const attached: string[] = [];
     const images: ImagePart[] = [...(opts.images ?? [])];
     const seen = new Set<string>();
@@ -746,6 +774,7 @@ export class Controller implements RuntimeHandle {
     let body = text;
     if (attached.length) body += `\n\n<attached-files>\n${attached.join('\n')}\n</attached-files>`;
     if (hookContext) body += `\n\n<hook-context>\n${hookContext}\n</hook-context>`;
+    if (kernelChoice) body += `\n\n<kernel-choice>\n${kernelChoice}\n</kernel-choice>`;
     const content: string | ContentPart[] = images.length ? [{ type: 'text', text: body }, ...images] : body;
     const message: UserMessage = { role: 'user', content, turn: this.session.turn };
     if (opts.display !== undefined || body !== text) message.display = opts.display ?? text;

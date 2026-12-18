@@ -18,6 +18,16 @@ builds, and every number at the top of the script becomes a slider: drag one and
 tens of milliseconds, with the spec checks re-run each time. "Save to script" writes the values back.
 See [CAD mode](#cad-mode).
 
+![The design board: requirements proven by tool results, parts with their builds, decisions with what they were chosen over](docs/media/design-board.png)
+
+Next to the 3D view is the **design board**. Before building anything that matters, the agent draws
+the plan there: what the design must do, with numbers; the parts and how they join; and each decision
+with the options it passed over and the check that will prove it. You approve the plan, or put
+stickers on it ("why?", "lighter", "not needed", "use the low wing instead"), and the agent
+re-plans. Every tool result lands on the board as evidence, and a requirement only turns green when a
+result meets its number ("under 1.2 kg" is checked against the measured 1,087 g). A claim the result
+contradicts gets the red pen. See [The design board](#the-design-board).
+
 opencad is built on **coco**, a general coding agent, which is the same program: `coco` starts it for
 code, `opencad` (or `coco --cad`) for parts.
 
@@ -238,8 +248,8 @@ it with a CAD kernel, looks at the result, checks it against a spec, and exports
 machining.
 
 ```sh
-opencad                         # uses the first kernel it finds
-opencad --kernel build123d      # or pick one; /kernel switches mid-session
+opencad                         # auto: picks the kernel each task needs
+opencad --kernel build123d      # or fix one; /kernel switches mid-session (/kernel auto goes back)
 opencad --view                  # and open the live view
 opencad doctor                  # which kernels are installed, and how to add the others
 ```
@@ -254,6 +264,20 @@ Kernels are swappable, like models:
 | `cadquery` | Python | yes | STEP, STL, 3MF | `pip install cadquery` (in its own environment if build123d is installed) |
 | `freecad` | Python (Part workbench) | yes | STEP, STL, IGES | FreeCAD 1.0; uses FreeCAD's own Python |
 | `openscad` | OpenSCAD | no (mesh) | STL, 3MF | your package manager |
+
+**Auto mode** (the default, `/kernel auto`) picks the kernel per task from what the task needs, and
+says why in one line. For example:
+
+- "send it to the machine shop" needs STEP, so OpenSCAD is ruled out;
+- "sheet metal with a flat pattern" picks FreeCAD;
+- "a NACA wing" picks build123d for its lofts;
+- "class-A NURBS surface" picks smlibpy;
+- "USD for Isaac Sim" picks smlibquery;
+- "as an OpenSCAD file" picks OpenSCAD.
+
+The choice is made from rules, not by the model, so it is the same every time, and the system prompt
+(and its cache) stays the same across tasks. When a kernel you need is not installed, it says what is
+missing.
 
 Every kernel can also write **3MF**, the format slicers prefer: kernels that cannot write it natively get
 one made from their mesh. `/slice` writes the part as 3MF and opens it in your slicer (Bambu Studio,
@@ -387,6 +411,27 @@ them: `width = 80  # [40:160]` or `hole = 5.5  # [3:0.5:12]`.
 The sliders rebuild only the script content that you approved the agent to run: if the file changes
 afterwards, they stop until the agent builds it again. The page answers only on 127.0.0.1, and only
 with the random token in its address.
+
+### The design board
+
+The live view's **Board** tab is the design's record. It is kept in `.coco/cad/board.json`, with a
+readable `decisions.md` beside it. The agent writes to it with the `CadBoard` tool:
+
+- **Must do.** Requirements as sticky notes, each naming the check that proves it.
+- **Parts.** One card per part, with a picture from the last build and a status (planned, modelled,
+  checked, failed), and the links between them labelled with the fit or the fastener.
+- **Decisions.** What was chosen, what it was chosen over (struck through, one click to "use this
+  instead"), why, and the proof.
+- **Questions.** Questions with option buttons, and the evidence timeline: every CadRun, CadCheck,
+  CadSimulate, CadAssembly and CadStackup result, numbered.
+
+Proof comes from tools, not from the model. The `prove` op takes the newest result of the named check,
+reads the number the requirement states (`SF ≥ 2`, `under 1.2 kg`, `deflection < 0.5 mm`, `25-33% MAC`)
+and marks it met or failed itself. If the agent claims pass and the tool says otherwise, the board
+writes the correction in red.
+
+When you are watching, the agent stops after drawing the plan and waits for **Approve plan**.
+Stickers and answers reach it as messages starting with `[board]`, the same as typing.
 
 ### opencad bench
 
