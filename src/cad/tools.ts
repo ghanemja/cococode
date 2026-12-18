@@ -21,6 +21,8 @@ import { cadStackupTool } from './stackuptool.ts';
 import { cadSimulateTool } from './simtool.ts';
 import { cadDrawingTool } from './drawingtool.ts';
 import type { Overlay } from './overlay.ts';
+import { Board } from './board.ts';
+import { cadBoardTool, withEvidence } from './boardtool.ts';
 
 const fmt = (n: number | undefined, digits = 2): string =>
   n === undefined || !Number.isFinite(n) ? '?' : Number.isInteger(n) ? String(n) : n.toFixed(digits).replace(/\.?0+$/, '');
@@ -142,6 +144,28 @@ export class CadState {
   }
   private available?: Promise<string[]>;
   private readonly settings: () => Settings;
+  /** The design board: the plan, its decisions and the evidence for them. Opened on first use. */
+  board?: Board;
+  /** How many browsers have the live view open (set by the viewer), so CadBoard knows whether to wait for approval. */
+  boardWatchers = 0;
+  private readonly boardListeners = new Set<(board: Board) => void>();
+
+  /** The board of a project, opened under its CAD output folder. */
+  boardFor(projectRoot: string): Board {
+    if (!this.board) {
+      const root = this.settings().cad?.outputDir ?? path.join('.coco', 'cad');
+      this.board = Board.open(path.resolve(projectRoot, root));
+      for (const fn of this.boardListeners) fn(this.board);
+    }
+    return this.board;
+  }
+
+  /** Called once the board is opened (the viewer subscribes to its changes). */
+  onBoard(fn: (board: Board) => void): () => void {
+    this.boardListeners.add(fn);
+    if (this.board) fn(this.board);
+    return () => this.boardListeners.delete(fn);
+  }
 
   constructor(settings: () => Settings) {
     this.settings = settings;
@@ -637,5 +661,6 @@ export function cadExportTool(state: CadState): Tool<CadExportInput> {
 }
 
 export function cadTools(state: CadState): Tool[] {
-  return [cadRunTool(state), cadRenderTool(state), cadInspectTool(state), cadCheckTool(state), cadExportTool(state), meshAnalyzeTool(state), partLookupTool(), cadSimulateTool(state), cadDrawingTool(state), cadAssemblyTool(state), cadStackupTool()];
+  const tools: Tool[] = [cadRunTool(state), cadRenderTool(state), cadInspectTool(state), cadCheckTool(state), cadExportTool(state), meshAnalyzeTool(state), partLookupTool(), cadSimulateTool(state), cadDrawingTool(state), cadAssemblyTool(state), cadStackupTool()];
+  return [...tools.map((t) => withEvidence(state, t)), cadBoardTool(state)];
 }

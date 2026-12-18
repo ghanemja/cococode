@@ -46,13 +46,13 @@ def tail_surface(x0, chord, half, plane_y=True):
 htail = loft(tail_surface(fus_len - 130, 110, 190))
 vtail = loft([Plane(origin=(fus_len - 140, 0, 20), x_dir=(1, 0, 0), z_dir=(0, 0, 1)) * Rectangle(130, 6, align=(Align.MIN, Align.CENTER)),
               Plane(origin=(fus_len - 60, 0, 140), x_dir=(1, 0, 0), z_dir=(0, 0, 1)) * Rectangle(55, 4, align=(Align.MIN, Align.CENTER))])
-tail = (htail + vtail) - offset(fuselage, amount=0.3)  # balsa tail surfaces, glued onto the tail cone
+tail = (htail + vtail) - offset(fuselage, amount=1.0)  # balsa tail surfaces, 1 mm glue gap to the tail cone
 fuselage = fuselage - offset(fuselage, amount=-1.6)   # 1.6 mm printed skin, hollow
 
 spinner = Pos(-18, 0, 0) * Rot(0, -90, 0) * Cone(24, 4, 34)
 blade = Box(4, 230, 18)
 prop = Pos(-12, 0, 0) * (fillet((blade + Rot(90, 0, 0) * blade).edges().filter_by(Axis.X), 1.5))
-prop = prop - spinner
+prop = prop - offset(spinner, amount=0.3)  # clear of the spinner, not sharing a surface
 
 battery = Pos(battery_x, 0, 8) * Box(105, 34, 24)
 motor = Pos(22, 0, 0) * Rot(0, 90, 0) * Cylinder(14, 26)

@@ -135,6 +135,8 @@ export class App implements CommandIO {
 
   constructor(ctl: Controller) {
     this.ctl = ctl;
+    // Stickers and approvals from the live view's Board tab arrive as messages from the user.
+    ctl.onSteer = (message) => void this.submit(message);
     this.screen = new Screen(process.stdout);
     this.verbose = Boolean(ctl.settings.verbose);
     this.historyFile = path.join(configDir(), 'history.jsonl');

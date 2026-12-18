@@ -127,6 +127,8 @@ export class Controller implements RuntimeHandle {
   /** CAD mode: installed kernels, found when the session connects. */
   cadKernels: Kernel[] = [];
   viewer?: LiveViewer;
+  /** Set by the UI: how a message from the Board tab is delivered (sent now when idle, queued while working). */
+  onSteer?: (message: string) => void;
 
   constructor(opts: ControllerOptions) {
     this.opts = opts;
@@ -532,7 +534,7 @@ export class Controller implements RuntimeHandle {
   async refreshKernels(): Promise<Kernel[]> {
     if (!this.cad) return [];
     this.cad.dispose();
-    this.cad = Object.assign(new CadState(() => this.settings), { last: this.cad.last, spec: this.cad.spec });
+    this.cad = Object.assign(new CadState(() => this.settings), { last: this.cad.last, spec: this.cad.spec, board: this.cad.board, boardWatchers: this.cad.boardWatchers });
     if (this.viewer?.running) this.viewer.retarget(this.cad);
     const names = await this.cad.installed();
     const registry = this.cad.registry();
@@ -548,6 +550,8 @@ export class Controller implements RuntimeHandle {
     if (!this.cad) throw new Error('The live viewer is for CAD mode: start with --cad (or run opencad).');
     if (!this.viewer?.running) {
       this.viewer = new LiveViewer(this.cad, this.session.projectRoot, () => this.settings.cad);
+      // A sticker or an approval on the Board tab reaches the agent like a typed message.
+      this.viewer.onSteer = (message) => (this.onSteer ? this.onSteer(message) : this.enqueue(message));
       await this.viewer.start(port);
     }
     return this.viewer.url;

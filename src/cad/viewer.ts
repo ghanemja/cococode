@@ -14,6 +14,7 @@ import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import * as path from 'node:path';
 import { meshProperties } from './mesh.ts';
+import { renderPreview } from './render.ts';
 import { applyParams, extractParams, languageOf, type Param } from './params.ts';
 import { parseSpec, runChecks, type CheckResult } from './spec.ts';
 import { hashFile, type CadState, type LastBuild } from './tools.ts';
@@ -53,11 +54,18 @@ export class LiveViewer {
   private heartbeat: NodeJS.Timeout | undefined;
 
   private readonly cadSettings: () => CadSettings | undefined;
+  /** Where a sticker or an approval from the Board tab goes: the agent's input. */
+  onSteer?: (message: string) => void;
+  private thumbs = new Map<string, Buffer>();
 
   constructor(state: CadState, root: string, cadSettings: () => CadSettings | undefined = () => undefined) {
     this.state = state;
     this.root = root;
     this.cadSettings = cadSettings;
+  }
+
+  private watch(): void {
+    this.state.boardWatchers = this.clients.size;
   }
 
   private slicerCache?: { key: string; name: string | null };
@@ -111,9 +119,19 @@ export class LiveViewer {
     const offOverlay = state.onOverlay(() => {
       for (const c of this.clients) c.write(`event: overlay\ndata: ${this.seq}\n\n`);
     });
+    let offChange: (() => void) | undefined;
+    const offBoard = state.onBoard((board) => {
+      offChange?.();
+      offChange = board.onChange(() => {
+        for (const c of this.clients) c.write(`event: board\ndata: ${this.seq}\n\n`);
+      });
+    });
+    state.boardWatchers = this.clients.size;
     return () => {
       offBuild();
       offOverlay();
+      offBoard();
+      offChange?.();
     };
   }
 
@@ -234,7 +252,40 @@ export class LiveViewer {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
       res.write(`event: hello\ndata: ${this.seq}\n\n`);
       this.clients.add(res);
-      req.on('close', () => this.clients.delete(res));
+      this.watch();
+      req.on('close', () => {
+        this.clients.delete(res);
+        this.watch();
+      });
+      return;
+    }
+    if (route === 'GET /api/board') return json(200, this.boardJson());
+    if (route === 'POST /api/board/steer') {
+      const input = await readJson(req);
+      if (!input || typeof input.kind !== 'string') return json(400, { error: 'Expected {"kind": string, "target"?: string, "text"?: string}.' });
+      const board = this.state.boardFor(this.root);
+      const r = board.steer({ kind: input.kind, target: typeof input.target === 'string' ? input.target : undefined, text: typeof input.text === 'string' ? input.text.slice(0, 2000) : undefined });
+      if ('error' in r) return json(409, r);
+      if (!this.onSteer) return json(503, { error: 'The agent is not listening (no session attached).' });
+      this.onSteer(r.message);
+      return json(200, { sent: r.message });
+    }
+    const thumb = /^GET \/api\/thumb\/(\d+)$/.exec(route);
+    if (thumb) {
+      const last = this.state.last;
+      const mesh = last?.meshes[Number(thumb[1])];
+      if (!last || !mesh) {
+        res.writeHead(404).end();
+        return;
+      }
+      const key = `${this.seq}:${thumb[1]}`;
+      let png = this.thumbs.get(key);
+      if (!png) {
+        if (this.thumbs.size > 64) this.thumbs.clear();
+        png = renderPreview([mesh], { views: ['iso'], size: 160 });
+        this.thumbs.set(key, png);
+      }
+      res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' }).end(png);
       return;
     }
     const file = /^GET \/api\/file\/(\d+)\/(\w+)$/.exec(route);
@@ -277,6 +328,19 @@ export class LiveViewer {
     res.writeHead(404).end();
   }
 
+  /** The board, with each part's body index in the last build (for its thumbnail). */
+  boardJson(): object {
+    const board = this.state.boardFor(this.root);
+    const last = this.state.last;
+    const names = last ? last.report.bodies.filter((b) => b.files.stl && fs.existsSync(b.files.stl)).map((b) => b.name.toLowerCase()) : [];
+    const parts = board.data.parts.map((p) => {
+      const key = (p.body ?? p.name).toLowerCase();
+      const i = names.indexOf(key);
+      return { ...p, thumb: i >= 0 ? i : null };
+    });
+    return { ...board.data, parts, seq: this.seq, watching: this.clients.size, listening: Boolean(this.onSteer) };
+  }
+
   /** Write the slider values into the script, so the file stays the source of truth. */
   private save(values: Record<string, number>): [number, unknown] {
     const last: LastBuild | undefined = this.state.last;
@@ -288,6 +352,20 @@ export class LiveViewer {
     // Only numbers at the top level changed, which is what the last build already ran with.
     last.hash = hashFile(last.script);
     return [200, { saved: this.rel(last.script) }];
+  }
+}
+
+async function readJson(req: http.IncomingMessage): Promise<Record<string, unknown> | undefined> {
+  let body = '';
+  for await (const chunk of req) {
+    body += chunk;
+    if (body.length > 20_000) return undefined;
+  }
+  try {
+    const data = JSON.parse(body) as unknown;
+    return data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -358,6 +436,78 @@ const PAGE = String.raw`<!DOCTYPE html>
   #ovBar { height:12px; border-radius:6px; position:relative; margin:6px 0 2px; }
   #ovBar .lim { position:absolute; top:-3px; bottom:-3px; width:2px; background:#fff; }
   .ovscale { display:flex; justify-content:space-between; font-size:12px; color:var(--dim); }
+
+  /* ---------------------------------------------------------------- Board tab */
+  #tabs { position:absolute; left:50%; top:12px; transform:translateX(-50%); display:flex; gap:2px; padding:3px; border-radius:10px; background:var(--panel); border:1px solid var(--line); z-index:10; }
+  #tabs button { border:0; background:transparent; padding:5px 14px; border-radius:7px; color:var(--dim); }
+  #tabs button.on { background:#2a3140; color:var(--text); }
+  #tabs .dot { display:inline-block; width:7px; height:7px; border-radius:50%; background:var(--warn); margin-left:6px; vertical-align:middle; }
+  #status { z-index:10; }
+  #board { position:absolute; inset:0; z-index:5; overflow:auto; color:#22252b; padding:62px 28px 70px;
+    background-color:#f6f4ee; background-image:radial-gradient(#d9d5c9 1px, transparent 1.2px); background-size:22px 22px; }
+  #board .hand, #board h3 { font-family:"Segoe Print","Bradley Hand","Chalkboard SE","Marker Felt","Comic Sans MS",cursive; }
+  #board header { display:flex; flex-wrap:wrap; align-items:flex-end; gap:12px 28px; margin-bottom:18px; }
+  #board header .t { font-size:26px; font-weight:700; line-height:1.1; }
+  #board header .g { color:#5b6070; max-width:60ch; }
+  .phases { display:flex; gap:0; margin-left:auto; }
+  .phases span { padding:5px 16px 5px 20px; background:#e6e2d6; color:#6b6f7a; clip-path:polygon(0 0, calc(100% - 10px) 0, 100% 50%, calc(100% - 10px) 100%, 0 100%, 10px 50%); margin-left:-4px; font-weight:600; font-size:12px; }
+  .phases span:first-child { clip-path:polygon(0 0, calc(100% - 10px) 0, 100% 50%, calc(100% - 10px) 100%, 0 100%); }
+  .phases span.done { background:#cfe9dc; color:#1f7a50; } .phases span.on { background:#22252b; color:#fff; }
+  .approve { display:flex; flex-wrap:wrap; gap:10px; align-items:center; padding:12px 14px; margin:0 0 18px; border-radius:10px; background:#fff; border:2px dashed #e0a526; }
+  .approve .msg { flex:1; min-width:220px; }
+  .approve input { flex:1; min-width:180px; padding:7px 9px; border-radius:7px; border:1px solid #cfcab9; font:inherit; background:#fffdf7; color:#22252b; }
+  #board button { background:#fff; color:#22252b; border:1px solid #cfcab9; }
+  #board button:hover { border-color:#22252b; }
+  #board button.go { background:#22252b; color:#fff; border-color:#22252b; font-weight:600; }
+  .cols { display:grid; grid-template-columns:minmax(220px,1fr) minmax(300px,1.5fr) minmax(260px,1.2fr); gap:26px; align-items:start; }
+  @media (max-width: 1100px) { .cols { grid-template-columns:1fr; } }
+  #board h3 { font-size:17px; margin:0 0 10px; font-weight:700; color:#3a3f4b; }
+  #board h3 .n { font-family:ui-sans-serif,system-ui,sans-serif; font-size:12px; color:#8a8f9b; font-weight:500; margin-left:6px; }
+  .item { position:relative; padding:10px 12px 10px; margin:0 0 14px; background:#fff; border-radius:8px; box-shadow:0 1px 0 rgba(0,0,0,.04), 0 6px 14px -8px rgba(30,30,20,.35); }
+  .item .sk { position:absolute; inset:-1px; border:2px solid #2d3038; border-radius:9px 6px 10px 7px; filter:url(#rough); pointer-events:none; opacity:.85; }
+  .item .id { font:600 11px ui-monospace,monospace; color:#8a8f9b; }
+  .item .tx { margin:2px 0 4px; }
+  .item .sm { font-size:12px; color:#5b6070; }
+  .sticky { background:#fff4a3; } .sticky:nth-child(2n) { transform:rotate(-.6deg); } .sticky:nth-child(2n+1) { transform:rotate(.5deg); }
+  .sticky.met { background:#d8f3e4; } .sticky.failed { background:#ffd9d6; }
+  .stamp { position:absolute; right:10px; top:8px; font:700 13px ui-sans-serif,system-ui,sans-serif; padding:1px 7px; border-radius:5px; border:2px solid currentColor; transform:rotate(-6deg); }
+  .stamp.pass { color:#1f8a5a; } .stamp.fail { color:#d43a2f; } .stamp.open { color:#a08a3a; border-style:dashed; }
+  .red { color:#d43a2f; font-family:"Segoe Print","Bradley Hand","Chalkboard SE","Comic Sans MS",cursive; font-size:13px; margin-top:4px; }
+  .red::before { content:"✎ "; }
+  .parts { position:relative; display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:34px 30px; }
+  .parts svg.links { position:absolute; inset:0; width:100%; height:100%; overflow:visible; pointer-events:none; z-index:0; }
+  .part { z-index:1; margin:0; text-align:center; padding:8px 8px 9px; }
+  .part img, .part .ph { display:block; width:100%; aspect-ratio:1; object-fit:contain; border-radius:6px; background:#f1efe8; }
+  .part .ph { display:flex; align-items:center; justify-content:center; color:#a7a391; font-size:12px; border:1.5px dashed #c9c4b2; }
+  .part .nm { font-weight:600; margin-top:6px; }
+  .pill { display:inline-block; font-size:11px; padding:0 7px; border-radius:99px; background:#eceae2; color:#5b6070; margin:2px 2px 0; }
+  .pill.planned { background:#eceae2; } .pill.modelled { background:#dbe8ff; color:#2457b8; } .pill.checked { background:#cfeedd; color:#1f7a50; } .pill.failed { background:#ffd9d6; color:#c0392b; }
+  .pill.bought { background:#efe1ff; color:#6b3fb0; }
+  .lnk { position:absolute; z-index:2; transform:translate(-50%,-50%); font-size:11px; background:#f6f4ee; padding:0 5px; border-radius:4px; color:#4a4f5c; white-space:nowrap; max-width:180px; overflow:hidden; text-overflow:ellipsis; }
+  .dec .hd { display:flex; gap:7px; align-items:baseline; padding-right:56px; }
+  .dec .dia { color:#e0a526; font-size:15px; }
+  .dec .ch { font-weight:700; margin:4px 0 2px; }
+  .dec .ov { color:#8a8f9b; text-decoration:line-through; font-size:12px; }
+  .dec .state { position:absolute; right:10px; top:9px; font-size:11px; }
+  .dec.changed .sk { border-color:#e0a526; } .dec.rejected { opacity:.55; }
+  .opts { display:flex; flex-wrap:wrap; gap:5px; margin-top:6px; }
+  .opts button { padding:2px 8px; font-size:12px; border-radius:99px; }
+  .q { background:#e9f2ff; }
+  .tags { display:flex; flex-wrap:wrap; gap:4px; margin-top:6px; }
+  .tag { font-size:11px; padding:1px 7px; border-radius:4px; background:#ffe08a; color:#5a4300; box-shadow:0 1px 2px rgba(0,0,0,.15); }
+  .tag .re { display:block; color:#22252b; font-size:12px; margin-top:2px; }
+  .bar { position:absolute; right:6px; bottom:-14px; display:none; gap:3px; z-index:4; }
+  .item:hover .bar, .item:focus-within .bar { display:flex; }
+  .bar button { padding:1px 7px !important; font-size:11px; border-radius:99px !important; box-shadow:0 2px 6px rgba(0,0,0,.12); }
+  .ev { display:flex; flex-wrap:wrap; gap:6px; }
+  .ev span { font-size:12px; padding:3px 9px; border-radius:99px; background:#fff; border:1.5px solid #cfcab9; max-width:420px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .ev .pass { border-color:#3ecf8e; } .ev .fail { border-color:#ff6b6b; background:#fff3f2; } .ev .warn { border-color:#f5b94a; }
+  .ev b { font-family:ui-monospace,monospace; font-weight:600; color:#8a8f9b; margin-right:5px; }
+  .bempty { max-width:560px; margin:70px auto; text-align:center; color:#5b6070; }
+  .bempty .hand { font-size:24px; color:#22252b; margin-bottom:8px; }
+  .notes li { margin:3px 0; }
+  #pop { position:fixed; z-index:20; background:#fff; color:#22252b; border:1px solid #cfcab9; border-radius:9px; padding:8px; box-shadow:0 10px 30px rgba(0,0,0,.25); display:flex; gap:6px; }
+  #pop input { width:240px; padding:5px 8px; border:1px solid #cfcab9; border-radius:6px; font:inherit; }
   #empty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--dim); font-size:15px; }
 </style>
 </head>
@@ -369,6 +519,10 @@ const PAGE = String.raw`<!DOCTYPE html>
     <div id="hud"><div class="title" id="title"></div><div class="sub" id="sub"></div></div>
     <div id="tools"><button id="fit" title="Frame the part">Fit</button><button id="edges" title="Show edges">Edges</button></div>
     <div id="status">connecting…</div>
+    <div id="tabs"><button id="tab3d" class="on">3D</button><button id="tabBoard">Board<span class="dot" id="boardDot" hidden></span></button></div>
+    <div id="board" hidden></div>
+    <div id="pop" hidden><input id="popText" placeholder="Add a note (optional)"><button id="popSend">Send</button></div>
+    <svg width="0" height="0" style="position:absolute" aria-hidden="true"><filter id="rough"><feTurbulence type="fractalNoise" baseFrequency="0.035" numOctaves="2" seed="7"/><feDisplacementMap in="SourceGraphic" scale="3.2"/></filter></svg>
   </div>
   <aside>
     <div id="banner"></div>
@@ -697,10 +851,170 @@ function renderOverlay() {
 }
 $("ovOn").addEventListener("change", function () { showOverlay = $("ovOn").checked; draw(); });
 
+
+// ---------------------------------------------------------------- Board tab
+var board = null, wasWaiting = false;
+function esc(x) { return String(x == null ? "" : x).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
+function showTab(which) {
+  var b = which === "board";
+  $("board").hidden = !b; $("tabBoard").className = b ? "on" : ""; $("tab3d").className = b ? "" : "on";
+  if (b) renderBoard(); else draw();
+}
+$("tab3d").onclick = function () { showTab("3d"); };
+$("tabBoard").onclick = function () { showTab("board"); };
+function loadBoard() {
+  return fetch(api("/api/board")).then(function (r) { return r.json(); }).then(function (b) {
+    board = b;
+    $("boardDot").hidden = !b.waiting;
+    if (b.waiting && !wasWaiting) showTab("board");
+    wasWaiting = b.waiting;
+    if (!$("board").hidden) renderBoard();
+  });
+}
+function steer(target, kind, text) {
+  fetch(api("/api/board/steer"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ target: target, kind: kind, text: text || undefined }) })
+    .then(function (r) { return r.json(); }).then(function (j) { status(j.error ? j.error : "sent to the agent", j.error ? "err" : ""); });
+}
+var popAt = null;
+function ask(target, kind, el, placeholder) {
+  popAt = { target: target, kind: kind };
+  var r = el.getBoundingClientRect(), p = $("pop");
+  p.hidden = false; p.style.left = Math.max(8, Math.min(innerWidth - 330, r.left)) + "px"; p.style.top = (r.bottom + 6) + "px";
+  $("popText").placeholder = placeholder || "Add a note (optional)"; $("popText").value = ""; $("popText").focus();
+}
+function popSend() {
+  if (!popAt) return;
+  var t = $("popText").value.trim();
+  if ((popAt.kind === "note" || popAt.kind === "answer") && !t) return;
+  steer(popAt.target, popAt.kind, t); popAt = null; $("pop").hidden = true;
+}
+$("popSend").onclick = popSend;
+$("popText").addEventListener("keydown", function (e) { if (e.key === "Enter") popSend(); if (e.key === "Escape") { popAt = null; $("pop").hidden = true; } });
+document.addEventListener("mousedown", function (e) { if (!$("pop").hidden && !$("pop").contains(e.target) && !(e.target.dataset && e.target.dataset.k)) $("pop").hidden = true; });
+
+var STK = { why: "why?", keep: "keep", "not-needed": "not needed", lighter: "lighter", stronger: "stronger", cheaper: "cheaper", note: "note…" };
+function bar(id, kinds) {
+  if (!board.listening) return "";
+  return '<div class="bar">' + kinds.map(function (k) { return '<button data-t="' + esc(id) + '" data-k="' + k + '">' + STK[k] + "</button>"; }).join("") + "</div>";
+}
+function tags(id) {
+  var list = board.stickers.filter(function (s) { return s.target === id; });
+  if (!list.length) return "";
+  return '<div class="tags">' + list.map(function (s) {
+    var label = s.kind === "use" ? "use: " + s.text : s.kind === "answer" ? "answer: " + s.text : s.kind === "note" ? s.text : (STK[s.kind] || s.kind) + (s.text ? ": " + s.text : "");
+    return '<span class="tag">' + esc(label) + (s.reply ? '<span class="re">' + esc(s.reply) + "</span>" : "") + "</span>";
+  }).join("") + "</div>";
+}
+function evidence(id) { return board.evidence.filter(function (e) { return e.id === id; })[0]; }
+function proofLine(ref) {
+  var e = ref && evidence(ref);
+  return e ? '<div class="sm">' + esc(e.id + " · " + e.tool + ": " + e.summary) + "</div>" : "";
+}
+function measuredLine(m) { return m ? '<div class="sm"><b>measured: ' + esc(m) + "</b></div>" : ""; }
+function renderBoard() {
+  var b = board, el = $("board");
+  if (!b) { el.innerHTML = ""; return; }
+  var scrollTop = el.scrollTop;
+  if (!b.title && !b.requirements.length && !b.parts.length && !b.decisions.length && !b.evidence.length) {
+    el.innerHTML = '<div class="bempty"><div class="hand">The design board</div>The agent draws its plan here before it builds: what the part must do, the parts and how they fit, each decision with the check that proves it. Results land here as evidence, and failed claims get the red pen.<br><br>Put a sticker on anything (why?, lighter, not needed…) to steer it.</div>';
+    return;
+  }
+  var idx = ["spec", "model", "check", "make"].indexOf(b.phase), names = { spec: "Spec", model: "Model", check: "Check", make: "Make" };
+  var h = "<header><div><div class=\"t hand\">" + esc(b.title || "Untitled design") + "</div>" + (b.goal ? '<div class="g">' + esc(b.goal) + "</div>" : "") + "</div>";
+  h += '<div class="phases">' + ["spec", "model", "check", "make"].map(function (p, i) { return '<span class="' + (i < idx ? "done" : i === idx ? "on" : "") + '">' + names[p] + "</span>"; }).join("") + "</div></header>";
+  if (b.waiting) {
+    h += '<div class="approve"><div class="msg"><b>The plan is ready for you.</b> Approve it, or put stickers on what should change.</div>' +
+      (b.listening ? '<input id="apText" placeholder="Anything to add? (optional)"><button class="go" id="apGo">Approve plan</button>' : '<span class="sm">No agent session is attached.</span>') + "</div>";
+  }
+  h += '<div class="cols">';
+  // Requirements
+  h += "<section><h3>Must do<span class=\"n\">" + b.requirements.filter(function (r) { return r.status === "met"; }).length + "/" + b.requirements.length + " met</span></h3>";
+  b.requirements.forEach(function (r) {
+    var st = r.status === "met" ? '<span class="stamp pass">✓</span>' : r.status === "failed" ? '<span class="stamp fail">✗</span>' : '<span class="stamp open">?</span>';
+    h += '<div class="item sticky ' + r.status + '"><div class="sk"></div>' + st + '<div class="id">' + esc(r.id) + '</div><div class="tx">' + esc(r.text) + "</div>" +
+      (r.verify ? '<div class="sm">proof: ' + esc(r.verify) + "</div>" : '<div class="sm" style="color:#c0392b">no check named</div>') + measuredLine(r.measured) + proofLine(r.proof) +
+      (r.redPen ? '<div class="red">' + esc(r.redPen) + "</div>" : "") + tags(r.id) + bar(r.id, ["why", "keep", "not-needed", "note"]) + "</div>";
+  });
+  if (!b.requirements.length) h += '<div class="sm">No requirements yet.</div>';
+  // Parts
+  h += "</section><section><h3>Parts<span class=\"n\">" + b.parts.length + "</span></h3><div class=\"parts\" id=\"parts\"><svg class=\"links\" id=\"links\"></svg>";
+  b.parts.forEach(function (p) {
+    var pic = p.thumb !== null && p.thumb !== undefined ? '<img alt="" src="' + api("/api/thumb/" + p.thumb + "?v=" + b.seq) + '">' : '<div class="ph">' + (p.source === "bought" ? "bought part" : "not built yet") + "</div>";
+    h += '<div class="item part" data-part="' + esc(p.id) + '"><div class="sk"></div>' + pic + '<div class="nm">' + esc(p.name) + "</div>" +
+      '<div><span class="pill ' + p.status + '">' + p.status + "</span>" + (p.source === "bought" ? '<span class="pill bought">bought</span>' : "") + (p.material ? '<span class="pill">' + esc(p.material) + "</span>" : "") + (p.process ? '<span class="pill">' + esc(p.process) + "</span>" : "") + "</div>" +
+      (p.note ? '<div class="sm">' + esc(p.note) + "</div>" : "") + tags(p.id) + bar(p.id, ["why", "lighter", "stronger", "cheaper", "not-needed", "note"]) + "</div>";
+  });
+  h += "</div>";
+  if (!b.parts.length) h += '<div class="sm">No parts yet.</div>';
+  if (b.notes.length) h += '<h3 style="margin-top:22px">Notes</h3><ul class="notes sm">' + b.notes.slice(-8).map(function (n) { return "<li>" + esc(n) + "</li>"; }).join("") + "</ul>";
+  // Decisions and questions
+  h += "</section><section>";
+  if (b.questions.length) {
+    h += "<h3>Questions</h3>";
+    b.questions.forEach(function (q) {
+      h += '<div class="item q"><div class="sk"></div><div class="id">' + esc(q.id) + '</div><div class="tx">' + esc(q.text) + "</div>" +
+        (q.answer ? '<div class="ch">→ ' + esc(q.answer) + "</div>" : b.listening ? '<div class="opts">' + q.options.map(function (o) { return '<button data-t="' + esc(q.id) + '" data-k="answer" data-v="' + esc(o) + '">' + esc(o) + "</button>"; }).join("") + '<button data-t="' + esc(q.id) + '" data-k="answer">other…</button></div>' : "") + "</div>";
+    });
+  }
+  h += "<h3>Decisions<span class=\"n\">" + b.decisions.length + "</span></h3>";
+  b.decisions.forEach(function (d) {
+    var proof = d.proof === "pass" ? '<span class="stamp pass" style="top:30px">proven</span>' : d.proof === "fail" ? '<span class="stamp fail" style="top:30px">failed</span>' : "";
+    h += '<div class="item dec ' + d.state + '"><div class="sk"></div><span class="pill state">' + d.state + "</span>" + proof +
+      '<div class="hd"><span class="dia">◆</span><span class="id">' + esc(d.id) + "</span><b>" + esc(d.title) + "</b></div>" +
+      '<div class="ch">' + esc(d.chose) + "</div>" + (d.over.length ? '<div class="ov">' + d.over.map(esc).join(" · ") + "</div>" : "") +
+      '<div class="sm" style="margin-top:4px">' + esc(d.why) + "</div>" +
+      (d.verify ? '<div class="sm">proof: ' + esc(d.verify) + "</div>" : '<div class="sm" style="color:#c0392b">no check named</div>') + measuredLine(d.measured) + proofLine(d.proofBy) +
+      (d.redPen ? '<div class="red">' + esc(d.redPen) + "</div>" : "") +
+      (b.listening && d.over.length ? '<div class="opts"><span class="sm">use instead:</span>' + d.over.map(function (o) { return '<button data-t="' + esc(d.id) + '" data-k="use" data-v="' + esc(o) + '">' + esc(o) + "</button>"; }).join("") + "</div>" : "") +
+      tags(d.id) + bar(d.id, ["why", "keep", "note"]) + "</div>";
+  });
+  if (!b.decisions.length) h += '<div class="sm">No decisions yet.</div>';
+  h += "</section></div>";
+  // Evidence
+  if (b.evidence.length) {
+    h += '<h3 style="margin-top:26px">Evidence<span class="n">every tool result, newest last</span></h3><div class="ev">' +
+      b.evidence.slice(-40).map(function (e) { return '<span class="' + e.verdict + '" title="' + esc(e.tool + ": " + e.summary) + '"><b>' + esc(e.id) + "</b>" + esc(e.tool + " · " + e.summary) + "</span>"; }).join("") + "</div>";
+  }
+  el.innerHTML = h;
+  el.scrollTop = scrollTop;
+  if ($("apGo")) $("apGo").onclick = function () { steer("", "approve", $("apText").value.trim()); };
+  drawLinks();
+}
+$("board").addEventListener("click", function (e) {
+  var t = e.target.closest && e.target.closest("button[data-k]");
+  if (!t) return;
+  var k = t.dataset.k, id = t.dataset.t, v = t.dataset.v;
+  if (v) return steer(id, k, v);
+  if (k === "note") return ask(id, "note", t, "What should change?");
+  if (k === "answer") return ask(id, "answer", t, "Your answer");
+  ask(id, k, t, "Add a note (optional), Enter to send");
+});
+function drawLinks() {
+  var box = $("parts"), svg = $("links");
+  if (!box || !svg || !board) return;
+  box.querySelectorAll(".lnk").forEach(function (n) { n.remove(); });
+  var o = box.getBoundingClientRect(), paths = "";
+  function centre(id) { var n = box.querySelector('[data-part="' + CSS.escape(id) + '"]'); if (!n) return null; var r = n.getBoundingClientRect(); return [r.left - o.left + r.width / 2, r.top - o.top + r.height / 2]; }
+  var colours = { fit: "#2457b8", fastener: "#6b3fb0", joint: "#1f7a50", contact: "#8a8f9b", load: "#d43a2f" };
+  board.links.forEach(function (l, i) {
+    var a = centre(l.from), c = centre(l.to);
+    if (!a || !c) return;
+    var mx = (a[0] + c[0]) / 2, my = (a[1] + c[1]) / 2, dx = c[0] - a[0], dy = c[1] - a[1], len = Math.hypot(dx, dy) || 1, bend = 18 * (i % 2 ? 1 : -1);
+    var qx = mx - dy / len * bend, qy = my + dx / len * bend, col = colours[l.kind] || "#4a4f5c";
+    paths += '<path d="M' + a[0] + "," + a[1] + " Q" + qx + "," + qy + " " + c[0] + "," + c[1] + '" fill="none" stroke="' + col + '" stroke-width="2.2" stroke-linecap="round"' + (l.kind === "load" ? ' stroke-dasharray="7 5"' : "") + ' filter="url(#rough)"/>';
+    var tag = document.createElement("div");
+    tag.className = "lnk"; tag.style.left = (mx + qx) / 2 + "px"; tag.style.top = (my + qy) / 2 + "px"; tag.style.color = col;
+    tag.textContent = l.label ? l.kind + ": " + l.label : l.kind; tag.title = tag.textContent;
+    box.appendChild(tag);
+  });
+  svg.innerHTML = paths;
+}
+addEventListener("resize", function () { if (!$("board").hidden) drawLinks(); });
 var es = new EventSource(api("/api/events"));
+es.addEventListener("board", function () { loadBoard(); });
 es.addEventListener("overlay", function () { loadOverlay(); });
-es.addEventListener("hello", function () { load(); });
-es.addEventListener("build", function () { load(); });
+es.addEventListener("hello", function () { load(); loadBoard(); });
+es.addEventListener("build", function () { load().then(loadBoard); });
 es.onerror = function () { status("disconnected: is the session still running?", "err"); };
 draw();
 </script>
