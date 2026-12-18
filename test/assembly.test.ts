@@ -20,6 +20,7 @@ import {
   principalMoments,
   Solid,
   sweep,
+  wingPlanform,
 } from '../src/cad/assembly.ts';
 import { cadAssemblyTool } from '../src/cad/assemblytool.ts';
 import { transformMesh } from '../src/cad/scan.ts';
@@ -292,5 +293,59 @@ describe('CadAssembly tool', () => {
     const r4 = await tool.execute({ what: 'motion', body: 'standoff#1', motion: 'translate', axis: [0, 0, 1], range: [-5, 5] }, ctx);
     assert.match(r4.content, /Towards -5 mm: free 0 mm..-?0(\.\d+)? mm; hits "plate"/);
     assert.match(r4.content, /Towards 5 mm: free all the way/);
+  });
+});
+
+/** A straight wing: a convex airfoil-like section (x, z) extruded along y over [y0, y1]. */
+function wing(section: [number, number][], y0: number, y1: number): Mesh {
+  const t: number[] = [];
+  const P = (i: number, y: number): Vec3 => [section[i]![0], y, section[i]![1]];
+  const tri = (a: Vec3, b: Vec3, c: Vec3) => t.push(...a, ...b, ...c);
+  const n = section.length;
+  for (let i = 1; i < n - 1; i++) { tri(P(0, y0), P(i, y0), P(i + 1, y0)); tri(P(0, y1), P(i + 1, y1), P(i, y1)); }
+  for (let i = 0; i < n; i++) { const j = (i + 1) % n; tri(P(i, y0), P(j, y0), P(j, y1)); tri(P(i, y0), P(j, y1), P(i, y1)); }
+  return { tris: Float64Array.from(t), count: t.length / 9 };
+}
+// Thick near the front (x = 200), thin at the back (x = 350): chord 150, like an airfoil.
+const SECTION: [number, number][] = [[200, 50], [215, 56], [245, 58], [350, 50.5], [350, 49.5], [245, 44], [215, 45]];
+
+describe('aircraft balance', () => {
+  test('wingPlanform: span, area, MAC and its leading edge for a straight wing', () => {
+    const w = wingPlanform(wing(SECTION, -500, 500))!;
+    assert.ok(w);
+    assert.equal(w.spanAxis, 1);
+    assert.equal(w.chordAxis, 0);
+    near(w.span, 1000, 1e-6);
+    near(w.area, 150000, 5);
+    near(w.mac, 150, 0.01);
+    near(w.macLe, 200, 0.01);
+    assert.equal(w.forward, 1);
+    // The same wing turned 180° about z: leading edge at the high end.
+    const flipped = wingPlanform(transformMesh(wing(SECTION, -500, 500), { r: [-1, 0, 0, 0, -1, 0, 0, 0, 1], t: [0, 0, 0] }))!;
+    assert.equal(flipped.forward, -1);
+    near(flipped.macLe, -200, 0.01);
+    assert.equal(wingPlanform(box(0, 0, 0, 40, 30, 4)), undefined);
+  });
+
+  test('CadAssembly mass: a tail-heavy plane, the suggested battery move balances it', async () => {
+    const dir = tempProject();
+    const ctx = makeContext(dir);
+    const state = new CadState(() => ({}));
+    const tool = cadAssemblyTool(state);
+    const build = (bx: number) => {
+      state.setLast(fakeBuild(dir, [wing(SECTION, -500, 500), box(0, -30, 0, 700, 30, 40), box(bx - 50, -15, 5, bx + 50, 15, 30)], ['wing', 'fuselage', 'battery']));
+    };
+    const materials = { wing: 'balsa', fuselage: 'balsa', battery: 'LiPo' };
+    build(420);
+    const r1 = await tool.execute({ what: 'mass', materials }, ctx);
+    assert.ok(!r1.isError, r1.content);
+    assert.match(r1.content, /mean aerodynamic chord 150 mm with its leading edge at x = 200/);
+    assert.match(r1.content, /Tail-heavy/);
+    const m = /move battery \(\d+ g\) (\d+) mm forward/.exec(r1.content);
+    assert.ok(m, r1.content);
+    build(420 - Number(m[1]));
+    const r2 = await tool.execute({ what: 'mass', materials }, ctx);
+    assert.match(r2.content, /CoG at 28% MAC/);
+    assert.match(r2.content, /Balanced/);
   });
 });

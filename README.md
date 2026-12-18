@@ -317,7 +317,8 @@ The CAD tools:
   laser and waterjet cutting.
 - **CadAssembly** checks several parts together: where they collide and by how much (painted red
   in the live view), the gaps between them, how far a lid opens or a slide travels before it
-  hits something, a bill of materials with mass per part, and the centre of gravity.
+  hits something, a bill of materials with mass per part, and the centre of gravity. With a body named `wing`,
+  it reports the CoG as a percentage of the mean aerodynamic chord, and says what to move to balance the plane.
 - **CadStackup** answers "will it always fit?": worst-case, RSS and Monte Carlo stack-ups with
   each dimension's share of the variation, and ISO 286 limits and fits (`8H7/g6`) and ISO 2768
   general tolerances computed, not looked up.

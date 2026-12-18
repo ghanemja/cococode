@@ -16,6 +16,7 @@ import {
   prepareBody,
   principalMoments,
   sweep,
+  wingPlanform,
   type AsmBody,
   type MassProperties,
   type MotionSpec,
@@ -25,7 +26,7 @@ import type { CadState } from './tools.ts';
 import { resolvePath, shortPath } from '../tools/fsutil.ts';
 import { errorResult, type Tool, type ToolContext, type ToolResult } from '../tools/types.ts';
 
-const fmt = (n: number, digits = 2): string => (Number.isFinite(n) ? (Math.abs(n) < 5 * 10 ** -(digits + 1) ? '0' : n.toFixed(digits).replace(/\.?0+$/, '')) : '?');
+const fmt = (n: number, digits = 2): string => (Number.isFinite(n) ? (Math.abs(n) < 5 * 10 ** -(digits + 1) ? '0' : n.toFixed(digits).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '')) : '?');
 const vec = (v: Vec3 | number[], digits = 2) => `(${v.map((c) => fmt(c, digits)).join(', ')})`;
 
 export interface CadAssemblyInput {
@@ -111,7 +112,7 @@ function materialFor(input: CadAssemblyInput, name: string): { material: string;
   const own = input.materials ? Object.entries(input.materials).find(([k]) => k.toLowerCase() === name.toLowerCase() || k.toLowerCase() === name.replace(/#\d+$/, '').toLowerCase())?.[1] : undefined;
   if (own) {
     const d = densityOf(own);
-    if (d === undefined) return `Unknown material "${own}" for ${name}: give \`density\` in g/cm³, or one of PLA, PETG, ABS, ASA, TPU, nylon, PC, POM, resin, aluminium, steel, stainless steel, brass, copper, titanium.`;
+    if (d === undefined) return `Unknown material "${own}" for ${name}: give \`density\` in g/cm³, or one of PLA, LW-PLA, PETG, ABS, ASA, TPU, nylon, PC, POM, resin, aluminium, steel, stainless steel, brass, copper, titanium, wood, plywood, balsa, carbon fibre, EPO foam; or a stand-in block for a bought part: LiPo, Li-ion, brushless motor.`;
     return { material: own, density: d, assumed: false };
   }
   if (input.density !== undefined) return { material: input.material ?? `ρ ${input.density} g/cm³`, density: input.density, assumed: false };
@@ -283,8 +284,40 @@ function massOf(l: Loaded, input: CadAssemblyInput): ToolResult {
     const pm = principalMoments(I);
     lines.push(`Total: ${fmt(M * 1000, 2)} g, CoG ${vec(cg)}, principal ${pm.moments.map((v) => fmt(v, 3)).join(' / ')} kg·mm² about ${pm.axes.map(axisName).join(' / ')}.`);
     lines.push(`Inertia tensor about the total CoG (kg·mm²): [${I.map((r) => r.map((v) => fmt(v, 3)).join(', ')).join('; ')}]`);
+    lines.push(...balanceLines(l, rows, cg, M));
   }
   return { content: lines.join('\n'), summary: `${fmt(M * 1000, 1)} g total` };
+}
+
+/**
+ * Aircraft balance: where the CoG sits on the wing's mean aerodynamic chord, and what to move to
+ * fix it. A conventional plane with a tail flies stably with the CoG at about 25-33% of the MAC
+ * (trainers near 25-30%); further aft it is tail-heavy and pitches up uncontrollably, further
+ * forward it is nose-heavy and needs lots of up-elevator.
+ */
+function balanceLines(l: Loaded, rows: { name: string; p: MassProperties; m: number }[], cg: Vec3, M: number): string[] {
+  const wi = l.names.findIndex((n) => /wing/i.test(n) && !/nut|let\b/i.test(n));
+  if (wi < 0) return [];
+  const w = wingPlanform(l.meshes[wi]!);
+  if (!w) return [];
+  const a = w.chordAxis;
+  const ax = 'xyz'[a]!;
+  const pct = (w.forward * (cg[a]! - w.macLe)) / w.mac * 100;
+  const out = [`Balance on ${l.names[wi]}: span ${fmt(w.span, 0)} mm, area ${fmt(w.area / 100, 0)} cm², mean aerodynamic chord ${fmt(w.mac, 1)} mm with its leading edge at ${ax} = ${fmt(w.macLe, 1)}. CoG at ${fmt(pct, 0)}% MAC (aim 25-33% for a plane with a tail; a flying wing wants about 15-20%).`];
+  if (pct >= 25 && pct <= 33) return [...out, 'Balanced: inside the usual range.'];
+  const target = 28;
+  const shift = ((pct - target) / 100) * w.mac; // mm the CoG must move forward (negative: aft)
+  const dir = shift > 0 ? 'forward' : 'back';
+  const toward = (d: number) => `${fmt(Math.abs(d), 0)} mm ${d > 0 ? 'forward' : 'back'}`;
+  out.push(`${pct > 33 ? 'Tail-heavy: it will pitch up and stall' : 'Nose-heavy: it will need a lot of up-elevator'}. Move the CoG ${fmt(Math.abs(shift), 0)} mm ${dir} (to 28% MAC). Any one of:`);
+  const mw = rows[wi]!.m;
+  const movable = rows.map((r, i) => ({ ...r, i })).filter((r) => r.i !== wi && /batt|lipo|pack|motor|servo|ballast|receiver|esc/i.test(r.name)).sort((x, y) => y.m - x.m);
+  for (const r of movable.slice(0, 2)) out.push(`- move ${r.name} (${fmt(r.m * 1000, 0)} g) ${toward((shift * M) / r.m)}`);
+  if (M > mw) out.push(`- move the wing ${toward(-shift / (1 - mw / M))}`);
+  const nose = Math.min(...rows.map((r) => r.p.centroid[a]! * w.forward));
+  const arm = cg[a]! * w.forward - nose;
+  if (shift > 0 && arm > 1) out.push(`- add about ${fmt((shift * M * 1000) / (arm - shift), 0)} g of nose weight at ${ax} ≈ ${fmt(nose * w.forward, 0)}`);
+  return out;
 }
 
 // ------------------------------------------------------------------------------ BOM
@@ -445,7 +478,7 @@ export function cadAssemblyTool(state: CadState): Tool<CadAssemblyInput> {
         steps: { type: 'number', description: 'motion: poses checked across the range before refining contacts. Default 100.' },
         against: { type: 'array', items: { type: 'string' }, description: 'motion: only these bodies. Default all others.' },
         material: { type: 'string', description: 'bom, mass: material of the made parts, e.g. PLA, PETG, aluminium 6061, steel. Default PLA.' },
-        materials: { type: 'object', additionalProperties: { type: 'string' }, description: 'bom, mass: material per body name.' },
+        materials: { type: 'object', additionalProperties: { type: 'string' }, description: 'bom, mass: material per body name. A bought part (battery, motor) can be a stand-in block of its real size with material "LiPo" or "brushless motor", so the CoG comes out right.' },
         density: { type: 'number', description: 'bom, mass: density in g/cm³, overriding `material`.' },
       },
       required: ['what'],

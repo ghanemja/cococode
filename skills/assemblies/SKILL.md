@@ -80,12 +80,26 @@ Boothroyd–Dewhurst DFA is the classic method. Apply its questions to every par
 - **Captive and standard fasteners.** One screw size per assembly where possible, and fewer screw sizes overall. Use heat-set inserts or nut traps in plastic, not threads cut in the plastic itself.
 - **Fits are a decision.** Name each mating interface: what locates it, what holds it, what clearance it has.
 
+## Things that fly or balance
+
+- **Planes.** Name the wing body `wing`. Then `CadAssembly what=mass` reports where the CoG sits on the wing's mean aerodynamic chord (MAC). It also says what to move to bring it to 28%, such as the battery, the wing or nose weight.
+  - Aim for 25-33% MAC for a plane with a tail; trainers sit near 25-30%.
+  - A flying wing wants 15-20%.
+  - Tail-heavy is the failure that crashes on the first flight. Nose-heavy only costs elevator authority.
+- **Model the heavy bought parts.** Use stand-in blocks of their real size, with `materials`:
+  - `LiPo` (3S 2200 mAh: 105 x 34 x 24 mm, ~185 g);
+  - `brushless motor` (2212 class: ⌀28 x 26 mm, ~50 g);
+  - `Li-ion`.
+  They usually decide the balance, so leaving them out makes the CoG meaningless.
+- **Printed airframes are shells.** Hollow the fuselage (1-2 mm skin), and use `LW-PLA`, `balsa` or `EPO foam` for wings and tail surfaces. A solid-PLA plane weighs several kilograms and will not fly.
+- **Same idea for drones, robots and tip-over.** For drones, the total CoG should be under the centre of the props. For a robot or stand, check that the CoG stays inside the footprint at the worst pose, or at the worst lean angle you allow.
+
 ## Report
 
 - List the parts (BOM table).
 - Give the interference and clearance result: "no interference; tightest gap 0.25 mm, lid/base".
 - Give the motion range against the requirement.
-- Give mass and CoG if relevant.
+- Give mass and CoG if relevant (for a plane, % MAC and the move that balances it).
 - List what you assumed: materials, clearances, the hinge axis.
 
-Sources: Boothroyd, Dewhurst & Knight, *Product Design for Manufacture and Assembly* (3rd ed., CRC Press, 2010); Ulrich & Eppinger, *Product Design and Development*; clearances from the design-for-3d-printing skill (Hubs, Formlabs, Xometry guides); ISO 286 fits from the fits-and-fasteners skill.
+Sources: Raymer, *Aircraft Design: A Conceptual Approach* (MAC and CG range); Boothroyd, Dewhurst & Knight, *Product Design for Manufacture and Assembly* (3rd ed., CRC Press, 2010); Ulrich & Eppinger, *Product Design and Development*; clearances from the design-for-3d-printing skill (Hubs, Formlabs, Xometry guides); ISO 286 fits from the fits-and-fasteners skill.

@@ -709,6 +709,17 @@ export const DENSITY: Record<string, number> = {
   copper: 8.96,
   titanium: 4.43,
   wood: 0.6,
+  plywood: 0.68,
+  balsa: 0.16,
+  'carbon fibre': 1.55,
+  'carbon fiber': 1.55,
+  'lw-pla': 0.75, // foamed light-weight PLA printed at the usual foaming temperature
+  'epo foam': 0.035,
+  // Whole bought components, as an effective density over their outer box or cylinder,
+  // so a stand-in block of the right size gets the right mass in a CG check.
+  lipo: 2.1, // hobby LiPo pack (3S 2200 mAh: 105 x 34 x 24 mm, about 185 g)
+  'li-ion': 2.4, // 18650 packs
+  'brushless motor': 3.2, // outrunner over its can (2212 class: 28 x 26 mm, about 50 g)
 };
 
 /** g/cm³ for a material name ("PLA", "Al 6061", "steel"), or undefined. */
@@ -752,4 +763,72 @@ export function groupBodies(meshes: Mesh[], rel = 0.005): BodyGroup[] {
     else groups.push({ members: [i], volume: s.v, area: s.a });
   }
   return groups;
+}
+
+// ------------------------------------------------------------------------------ wing planform
+
+export interface WingPlanform {
+  /** Axis index along the span, along the chord (flight direction), and through the thickness. */
+  spanAxis: number;
+  chordAxis: number;
+  span: number;
+  /** Projected planform area, mm². */
+  area: number;
+  /** Mean aerodynamic chord, mm. */
+  mac: number;
+  /** Chord-axis coordinate of the leading edge of the mean aerodynamic chord. */
+  macLe: number;
+  /** +1 when the leading edge is at the low end of the chord axis (nose towards -axis). */
+  forward: 1 | -1;
+}
+
+/**
+ * The planform of a wing-like body (span much longer than chord, chord longer than thickness),
+ * from sections cut across the span: chord c(y) and leading edge xle(y), then
+ * MAC = ∫c² dy / ∫c dy and its leading edge ∫c·xle dy / ∫c dy (area-weighted, as in any
+ * aircraft-design text). The leading edge is the end the section's area leans towards (an
+ * airfoil's centroid sits near 40% chord); for a flat-plate section `nose`, a point towards
+ * the front, decides. Undefined when the body does not look like a wing.
+ */
+export function wingPlanform(mesh: Mesh, nose?: Vec3): WingPlanform | undefined {
+  const t = mesh.tris;
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < t.length; i += 3) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k]!, t[i + k]!); hi[k] = Math.max(hi[k]!, t[i + k]!); }
+  const size = [0, 1, 2].map((k) => hi[k]! - lo[k]!);
+  const order = [0, 1, 2].sort((a, b) => size[b]! - size[a]!);
+  const [sa, ca, ta] = order as [number, number, number];
+  if (!(size[sa]! > 3 * size[ca]!) || !(size[ca]! > 2 * size[ta]!)) return undefined;
+  const N = 80;
+  const ys: number[] = [], cs: number[] = [], les: number[] = [], tes: number[] = [];
+  for (let s = 0; s <= N; s++) {
+    const y = lo[sa]! + (size[sa]! * (s + 0.5 * (s === 0 ? 1e-3 : s === N ? -1e-3 : 0))) / N;
+    let mn = Infinity, mx = -Infinity;
+    for (let i = 0; i < t.length; i += 9) {
+      for (let e = 0; e < 3; e++) {
+        const a = i + e * 3, b = i + ((e + 1) % 3) * 3;
+        const ya = t[a + sa]!, yb = t[b + sa]!;
+        if ((ya - y) * (yb - y) > 0 || ya === yb) continue;
+        const u = (y - ya) / (yb - ya);
+        const x = t[a + ca]! + u * (t[b + ca]! - t[a + ca]!);
+        if (x < mn) mn = x;
+        if (x > mx) mx = x;
+      }
+    }
+    if (mx > mn) { ys.push(y); cs.push(mx - mn); les.push(mn); tes.push(mx); }
+  }
+  if (ys.length < 3) return undefined;
+  let A = 0, C2 = 0, CL = 0, CT = 0;
+  for (let i = 1; i < ys.length; i++) {
+    const dy = ys[i]! - ys[i - 1]!;
+    const c = (cs[i]! + cs[i - 1]!) / 2;
+    A += c * dy;
+    C2 += ((cs[i]! ** 2 + cs[i - 1]! ** 2) / 2) * dy;
+    CL += (c * (les[i]! + les[i - 1]!) / 2) * dy;
+    CT += (c * (tes[i]! + tes[i - 1]!) / 2) * dy;
+  }
+  const midChord = (CL + CT) / (2 * A);
+  const centroid = massProperties(mesh).centroid[ca]!;
+  const lean = (centroid - midChord) / (C2 / A);
+  const forward: 1 | -1 = Math.abs(lean) > 0.01 ? (lean < 0 ? 1 : -1) : nose === undefined || nose[ca]! <= midChord ? 1 : -1;
+  return { spanAxis: sa, chordAxis: ca, span: size[sa]!, area: A, mac: C2 / A, macLe: forward === 1 ? CL / A : CT / A, forward };
 }
