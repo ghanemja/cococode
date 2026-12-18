@@ -423,7 +423,7 @@ export function checkMass(s: MassSpec, part: BuiltPart): CheckResult[] {
   const out: CheckResult[] = [];
   if (s.min !== undefined || s.max !== undefined) {
     const ok = (s.min === undefined || grams >= s.min) && (s.max === undefined || grams <= s.max);
-    out.push({ name: 'mass', status: ok ? 'pass' : 'fail', detail: `${fmt(grams, 1)} g (want ${rangeText(s)})` });
+    out.push({ name: 'mass', status: ok ? 'pass' : 'fail', detail: `${fmt(grams, grams < 100 ? 2 : 1)} g (want ${rangeText(s)})` });
   }
   if (s.cog) {
     const bad: string[] = [];
@@ -433,7 +433,7 @@ export function checkMass(s: MassSpec, part: BuiltPart): CheckResult[] {
     });
     out.push({ name: 'centre of gravity', status: bad.length ? 'fail' : 'pass', detail: bad.length ? bad.join(', ') : `at (${cg.map((c) => fmt(c, 1)).join(', ')}) mm` });
   }
-  if (!out.length) out.push({ name: 'mass', status: 'pass', detail: `${fmt(grams, 1)} g` });
+  if (!out.length) out.push({ name: 'mass', status: 'pass', detail: `${fmt(grams, grams < 100 ? 2 : 1)} g` });
   return out;
 }
 
